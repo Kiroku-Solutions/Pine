@@ -184,7 +184,7 @@ public class SpanishReceiptExtractionTests(ITestOutputHelper output)
             W("000847", 80, 390, 100), W("CAFE EN POLVO", 200, 390, 260), W("1.03", 760, 390, 80),
             W("001589", 80, 430, 100), W("GASEOSA MANZANA", 200, 430, 300), W("0.22", 760, 430, 80),
             W("000856", 80, 470, 100), W("PAPAS FRITAS CREMA", 200, 470, 380), W("Y CEBO.30", 600, 470, 240),
-            W("000856", 80, 510, 100), W("PAPAS FRITAS CREMA Y", 200, 510, 420), W("CEBO.30", 640, 510, 200),
+            W("000856", 80, 510, 100), W("PAPAS FRITAS CREMA Y", 200, 510, 420), W("CEB0.30", 640, 510, 200),
             W("001161", 80, 550, 100), W("BEBIDA GASEOSA BLANCA", 200, 550, 420), W("0.23", 760, 550, 80),
             W("000162", 80, 590, 100), W("FUNDAS PLASTICAS", 200, 590, 320), W("0.03", 760, 590, 80),
             W("SUBTOTAL", 60, 640, 160), W("6.60", 760, 640, 80),

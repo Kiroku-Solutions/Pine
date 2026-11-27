@@ -94,4 +94,22 @@ public sealed class OnnxOcrEngineTests(ITestOutputHelper output)
         var act = async () => await engine.ExtractTextAsync(third, cts.Token);
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public void MergeSplitDecimalWords_joins_touching_decimal_prefix_and_cents_into_one_word()
+    {
+        var words = new List<OcrWord>
+        {
+            new() { Text = "I V.A. 15%", Confidence = 0.95f, BoundingBox = new BoundingBox { X = 50, Y = 778, Width = 240, Height = 40 } },
+            new() { Text = "0.", Confidence = 0.92f, BoundingBox = new BoundingBox { X = 834, Y = 785, Width = 36, Height = 33 } },
+            new() { Text = "99", Confidence = 1.00f, BoundingBox = new BoundingBox { X = 869, Y = 778, Width = 63, Height = 48 } },
+        };
+
+        var merged = OnnxOcrEngine.MergeSplitDecimalWords(words);
+
+        merged.Should().HaveCount(2);
+        merged[1].Text.Should().Be("0.99");
+        merged[1].BoundingBox.X.Should().Be(834);
+        merged[1].BoundingBox.Right.Should().Be(932);
+    }
 }

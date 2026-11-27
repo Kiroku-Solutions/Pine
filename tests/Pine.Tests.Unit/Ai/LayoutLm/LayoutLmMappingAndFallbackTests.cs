@@ -130,6 +130,48 @@ public sealed class LayoutLmMappingAndFallbackTests
         merged.TaxAmount.Should().Be(9.06m);
     }
 
+    [Fact]
+    public void Overlay_rejects_implausible_layout_total_and_subtotal_misread_as_tax()
+    {
+        // Reproduces live scan where LayoutLMv3 mistook split cents "99" for $99.00 and SUBTOTAL 6.60 for tax,
+        // while heuristics found Total=7.59 and 6 of 9 items summing 5.50.
+        var heuristic = new ReceiptExtractionResult(
+            "TIENDAS TUTI TIDE S.A",
+            7.59m,
+            "USD",
+            null,
+            new ReceiptConfidence(
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                FieldConfidence.NotFound,
+                []),
+            LineItems:
+            [
+                new ReceiptLineItem("CAFE EN POLVO", 1m, 1.03m, 1.03m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("CAFE INSTANTANEO 3 EN 1", 1m, 1.73m, 1.73m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("CAFE INSTANTANEO 3 EN 1", 1m, 1.73m, 1.73m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("CAFE EN POLVO", 1m, 1.03m, 1.03m, Pine.Core.Transactions.LineItemKind.Product),
+            ],
+            TaxAmount: null);
+
+        var layoutHallucinating = new ReceiptExtractionResult(
+            "TIENDAS TUTI TIDE S.A",
+            99.00m,
+            null,
+            null,
+            new ReceiptConfidence(
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                new FieldConfidence(0.90, ConfidenceBand.High),
+                FieldConfidence.NotFound,
+                []),
+            TaxAmount: 6.60m);
+
+        var merged = LayoutLmResultMerger.Overlay(heuristic, layoutHallucinating);
+
+        merged.TotalAmount.Should().Be(7.59m, "99.00 is >3x the plausible heuristic total");
+        merged.TaxAmount.Should().BeNull("6.60 exceeds 40% of the 7.59 total and is the subtotal, not tax");
+    }
+
     private sealed class ThrowingExtractor : IVisualFieldExtractor
     {
         public int Calls { get; private set; }

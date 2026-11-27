@@ -92,6 +92,14 @@ public static partial class LayoutLmResultMerger
                 return false;
             }
 
+            // Guard against severe layout-model hallucinations (e.g. mistaking a split cents fragment "99" or a tax rate
+            // for $99.00 when the heuristic total is in a plausible range relative to the extracted line items).
+            var heuristicPlausible = itemsSum > 0m && heuristicTotal >= itemsSum * 0.80m && heuristicTotal <= itemsSum * 2.5m;
+            if (!layoutReconciles && heuristicPlausible && layoutTotal > heuristicTotal * 3m)
+            {
+                return false;
+            }
+
             // Even if no Tax line item was created yet, reject a layout reading that equals Subtotal
             // when the heuristic reading equals Subtotal + Tax.
             var tax = layout.TaxAmount ?? heuristic.TaxAmount;
@@ -119,12 +127,14 @@ public static partial class LayoutLmResultMerger
     {
         var heuristicTax = merged.TaxAmount;
 
-        // A tax can never be the printed total (the model sometimes labels the TOTAL figure as tax), nor the sum of the
-        // items: such a reading is dropped, and an empty field is preferred to an invented one.
+        // A tax can never be the printed total, the sum of the items, or exceed 40% of the gross total
+        // (which would imply a >66% sales tax rate; typically means LayoutLMv3 tagged the SUBTOTAL as TAX).
         var all = merged.LineItems ?? [];
         var productsSum = all.Where(i => i.Kind == LineItemKind.Product).Sum(i => i.TotalPrice);
         bool Implausible(decimal t) =>
-            (merged.TotalAmount is { } tot && Math.Abs(t - tot) <= 0.005m) || (productsSum > 0m && Math.Abs(t - productsSum) <= 0.005m);
+            (merged.TotalAmount is { } tot && tot > 0m && (Math.Abs(t - tot) <= 0.005m || t > tot * 0.40m))
+            || (productsSum > 0m && Math.Abs(t - productsSum) <= 0.005m)
+            || ((merged.TotalAmount is null or <= 0m) && productsSum > 0m && t > productsSum * 0.50m);
 
         if (layoutTax is { } candidate && Implausible(candidate))
         {

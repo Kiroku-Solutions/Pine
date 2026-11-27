@@ -64,8 +64,8 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
     [GeneratedRegex(@"(?<=^|\s)(?:\$|€|£)?\d+(?:[.,]\d+)*(?=$|\s)", RegexOptions.Compiled)]
     private static partial Regex NumberTokenRegex();
 
-    // A sub-dollar price whose leading zero was overwritten by a truncated product description ("CEBO.30" -> 0.30).
-    [GeneratedRegex(@"(?<=[A-Za-z])([.,]\d{2})$", RegexOptions.Compiled)]
+    // A trailing price glued to a truncated product description ("CEBO.30" -> 0.30, "CEB0.30" -> 0.30, "POLVO1.03" -> 1.03).
+    [GeneratedRegex(@"(?<=[A-Za-z])(\d?[.,]\d{2})$", RegexOptions.Compiled)]
     private static partial Regex GluedTrailingCentsRegex();
 
     // OCR sometimes splits a decimal price into two touching boxes ("0." + "99" or "7," + "59").
@@ -1345,10 +1345,11 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
             }
         }
 
-        // Thermal POS printers often truncate long product names right into a sub-dollar price ("CEBO.30" -> 0.30).
+        // Thermal POS printers often truncate long product names right into a price ("CEBO.30" -> 0.30, "CEB0.30" -> 0.30).
         if (numbers.Count == 0 && GluedTrailingCentsRegex().Match(lineText) is { Success: true } glued)
         {
-            var synthetic = "0" + glued.Groups[1].Value;
+            var token = glued.Groups[1].Value;
+            var synthetic = token[0] is '.' or ',' ? "0" + token : token;
             if (ReceiptNumberParser.TryParseToken(synthetic, separator, out decimal gluedVal) && gluedVal > 0)
             {
                 numbers.Add((gluedVal, glued.Groups[1].Index, glued.Groups[1].Index + glued.Groups[1].Length, synthetic));

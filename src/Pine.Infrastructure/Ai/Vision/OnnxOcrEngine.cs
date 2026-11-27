@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Pine.Core.Ai;
@@ -34,6 +35,12 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
     // Lines with the same padded width share one recogniser call. The cap bounds peak activations on a phone.
     private const int RecBatchSize = 6;
     private const int MaxLines = 200;
+
+    [GeneratedRegex(@"\d[.,]$", RegexOptions.Compiled)]
+    private static partial Regex SplitDecimalPrefixRegex();
+
+    [GeneratedRegex(@"^\d{2}(?:\d{2})?$", RegexOptions.Compiled)]
+    private static partial Regex SplitDecimalCentsRegex();
 
     private readonly OnnxOcrOptions _options;
     private readonly ILogger<OnnxOcrEngine>? _logger;
@@ -188,7 +195,86 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
             });
         }
 
-        return words;
+        return MergeSplitDecimalWords(words);
+    }
+
+    /// <summary>
+    /// Merges adjacent OCR boxes on the same line that split a decimal number into its integer-plus-separator
+    /// prefix ("0.", "7,") and its fractional digits ("99", "59") so both heuristic extraction and LayoutLMv3
+    /// see the intact amount ("0.99", "7,59") instead of a stray integer ("99").
+    /// </summary>
+    internal static List<OcrWord> MergeSplitDecimalWords(List<OcrWord> words)
+    {
+        if (words.Count < 2)
+        {
+            return words;
+        }
+
+        var consumed = new bool[words.Count];
+        var merged = new List<OcrWord>(words.Count);
+        for (var i = 0; i < words.Count; i++)
+        {
+            if (consumed[i])
+            {
+                continue;
+            }
+
+            var current = words[i];
+            if (SplitDecimalPrefixRegex().IsMatch(current.Text))
+            {
+                var cb = current.BoundingBox;
+                var cy = cb.Y + (cb.Height * 0.5f);
+                var bestIdx = -1;
+                var bestGap = float.MaxValue;
+
+                for (var j = 0; j < words.Count; j++)
+                {
+                    if (j == i || consumed[j] || !SplitDecimalCentsRegex().IsMatch(words[j].Text))
+                    {
+                        continue;
+                    }
+
+                    var nb = words[j].BoundingBox;
+                    var ny = nb.Y + (nb.Height * 0.5f);
+                    var minH = Math.Min(cb.Height, nb.Height);
+                    var maxH = Math.Max(cb.Height, nb.Height);
+                    if (Math.Abs(cy - ny) > Math.Max(minH * 0.6f, 6f))
+                    {
+                        continue;
+                    }
+
+                    var gap = nb.X - cb.Right;
+                    if (gap >= -minH * 0.5f && gap <= maxH * 0.85f && gap < bestGap)
+                    {
+                        bestGap = gap;
+                        bestIdx = j;
+                    }
+                }
+
+                if (bestIdx >= 0)
+                {
+                    var next = words[bestIdx];
+                    var nb = next.BoundingBox;
+                    consumed[bestIdx] = true;
+                    var minX = Math.Min(cb.X, nb.X);
+                    var minY = Math.Min(cb.Y, nb.Y);
+                    var maxX = Math.Max(cb.Right, nb.Right);
+                    var maxY = Math.Max(cb.Bottom, nb.Bottom);
+                    merged.Add(new OcrWord
+                    {
+                        Text = current.Text + next.Text,
+                        Confidence = (current.Confidence + next.Confidence) * 0.5f,
+                        BoundingBox = new BoundingBox { X = minX, Y = minY, Width = maxX - minX, Height = maxY - minY },
+                        AngleDegrees = current.AngleDegrees,
+                    });
+                    continue;
+                }
+            }
+
+            merged.Add(current);
+        }
+
+        return merged;
     }
 
     /// <summary>The direction of the box's long edge in degrees, folded into (-90, 90]; the box corners are top-left, top-right, bottom-right, bottom-left.</summary>
