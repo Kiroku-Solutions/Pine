@@ -90,6 +90,46 @@ public sealed class LayoutLmMappingAndFallbackTests
         merged.Confidence.Merchant.Score.Should().Be(0.9);
     }
 
+    [Fact]
+    public void Overlay_keeps_reconciled_heuristic_total_when_layout_model_reads_subtotal()
+    {
+        var heuristic = new ReceiptExtractionResult(
+            "East Repair Inc.",
+            154.06m,
+            "USD",
+            new DateTimeOffset(2019, 2, 11, 0, 0, 0, TimeSpan.Zero),
+            new ReceiptConfidence(
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                new FieldConfidence(0.95, ConfidenceBand.High),
+                []),
+            LineItems:
+            [
+                new ReceiptLineItem("Front and rear brake cables", 1m, 100.00m, 100.00m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("New set of pedal arms", 2m, 15.00m, 30.00m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("Labor 3hrs", 3m, 5.00m, 15.00m, Pine.Core.Transactions.LineItemKind.Product),
+                new ReceiptLineItem("Sales Tax 6.25%", 1m, 9.06m, 9.06m, Pine.Core.Transactions.LineItemKind.Tax),
+            ],
+            TaxAmount: 9.06m);
+
+        var layoutMistakingSubtotal = new ReceiptExtractionResult(
+            "East Repair Inc.",
+            145.00m,
+            null,
+            null,
+            new ReceiptConfidence(
+                new FieldConfidence(0.92, ConfidenceBand.High),
+                new FieldConfidence(0.88, ConfidenceBand.High),
+                FieldConfidence.NotFound,
+                []),
+            TaxAmount: 9.06m);
+
+        var merged = LayoutLmResultMerger.Overlay(heuristic, layoutMistakingSubtotal);
+
+        merged.TotalAmount.Should().Be(154.06m, "145.00 is the subtotal while 154.06 reconciles items + tax");
+        merged.TaxAmount.Should().Be(9.06m);
+    }
+
     private sealed class ThrowingExtractor : IVisualFieldExtractor
     {
         public int Calls { get; private set; }

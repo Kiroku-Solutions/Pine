@@ -33,7 +33,8 @@ public static partial class LayoutLmResultMerger
             confidence = confidence with { Merchant = layout.Confidence.Merchant };
         }
 
-        if (layout.TotalAmount is { } layoutTotal)
+        if (layout.TotalAmount is { } layoutTotal
+            && ShouldAcceptLayoutTotal(heuristic, layout, layoutTotal))
         {
             total = layoutTotal;
             confidence = confidence with { Total = layout.Confidence.Total };
@@ -58,6 +59,55 @@ public static partial class LayoutLmResultMerger
         };
 
         return ReconcileTax(merged, layout.TaxAmount);
+    }
+
+    /// <summary>
+    /// Prevents the layout model from replacing an arithmetically reconciled heuristic total (e.g. items + tax = 154.06)
+    /// with a non-reconciling figure such as the pre-tax subtotal (145.00).
+    /// </summary>
+    private static bool ShouldAcceptLayoutTotal(
+        ReceiptExtractionResult heuristic,
+        ReceiptExtractionResult layout,
+        decimal layoutTotal)
+    {
+        if (heuristic.TotalAmount is not { } heuristicTotal || heuristicTotal <= 0m)
+        {
+            return true;
+        }
+
+        if (Math.Abs(heuristicTotal - layoutTotal) <= 0.01m)
+        {
+            return true;
+        }
+
+        var items = heuristic.LineItems;
+        if (items is { Count: > 0 })
+        {
+            var itemsSum = items.Sum(i => i.TotalPrice);
+            var heuristicReconciles = Math.Abs(heuristicTotal - itemsSum) <= 0.02m;
+            var layoutReconciles = Math.Abs(layoutTotal - itemsSum) <= 0.02m;
+
+            if (heuristicReconciles && !layoutReconciles)
+            {
+                return false;
+            }
+
+            // Even if no Tax line item was created yet, reject a layout reading that equals Subtotal
+            // when the heuristic reading equals Subtotal + Tax.
+            var tax = layout.TaxAmount ?? heuristic.TaxAmount;
+            if (!heuristic.TaxIncluded && tax is > 0m)
+            {
+                var productsSum = items.Where(i => i.Kind == LineItemKind.Product).Sum(i => i.TotalPrice);
+                if (productsSum > 0m
+                    && Math.Abs(layoutTotal - productsSum) <= 0.02m
+                    && Math.Abs(heuristicTotal - (productsSum + tax.Value)) <= 0.02m)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
