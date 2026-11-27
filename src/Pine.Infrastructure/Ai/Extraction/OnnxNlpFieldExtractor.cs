@@ -118,6 +118,9 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
     [GeneratedRegex(@"\b[xX]\b", RegexOptions.Compiled)]
     private static partial Regex MultiplyMarkerRegex();
 
+    [GeneratedRegex(@"[\dOolI][\dOolI.,]*", RegexOptions.Compiled)]
+    private static partial Regex OcrDigitBearingRegex();
+
     [GeneratedRegex(@"\b(?:PROPINA|SERVICIO|TIP|GRATUITY|SERVICE\s+CHARGE|SERV\w*\s*(?:CHARGE|CHG)|SVC|SERVICE(?=[\s:(]*\d+(?:[.,]\d+)?\s*%))\b", RegexOptions.Compiled)]
     private static partial Regex TipLineRegex();
 
@@ -286,9 +289,11 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
         // ===== STEP 3: Extract Line Items FIRST (Needed for math validation) =====
         var lineItemResults = ExtractLineItems(clusteredLines, zones, separator);
+        var rawItemCount = lineItemResults.Count;
         lineItemResults = PruneItemsAgainstSubtotal(lineItemResults, clusteredLines, zones, separator);
         var lineItems = lineItemResults.Select(r => r.Item).ToList();
         var lineItemWords = lineItemResults.Select(r => r.Words).ToList();
+        ScanDiagnostics.Report($"heuristic lines={clusteredLines.Count} header={zones.TableHeaderIndex} footer={zones.FirstTotalIndex} raw_items={rawItemCount} items={lineItems.Count} sep={separator}");
 
         // ===== STEP 4: Extract fields using spatial anchors and Math Validation =====
         string merchant = ExtractMerchant(clusteredLines, zones, out var merchantWords);
@@ -354,7 +359,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
         var angle = EstimateSkew(originalWords);
         IReadOnlyList<OcrWord> ocrWords = originalWords;
         Dictionary<(string, float, float), OcrWord>? backToOriginal = null;
-        if (Math.Abs(angle) > 0.035f)
+        if (Math.Abs(angle) > 0.012f)
         {
             var (cos, sin) = (MathF.Cos(angle), MathF.Sin(angle));
             backToOriginal = new Dictionary<(string, float, float), OcrWord>();
@@ -447,8 +452,10 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
     private static List<ClusteredLine> ClusterLevelLines(IReadOnlyList<OcrWord> ocrWords)
     {
+        static float CenterY(OcrWord w) => w.BoundingBox.Y + (w.BoundingBox.Height * 0.5f);
+
         var sortedWords = ocrWords
-            .OrderBy(w => w.BoundingBox.Y)
+            .OrderBy(CenterY)
             .ThenBy(w => w.BoundingBox.X)
             .ToList();
 
@@ -463,20 +470,22 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
         var lines = new List<ClusteredLine>();
         var currentWords = new List<OcrWord>();
-        float currentY = sortedWords[0].BoundingBox.Y;
+        float currentCenterY = CenterY(sortedWords[0]);
 
         foreach (var word in sortedWords)
         {
-            if (Math.Abs(word.BoundingBox.Y - currentY) <= yTolerance)
+            var wy = CenterY(word);
+            if (Math.Abs(wy - currentCenterY) <= yTolerance)
             {
                 currentWords.Add(word);
+                currentCenterY = currentWords.Average(CenterY);
             }
             else
             {
                 if (currentWords.Count > 0)
                     lines.Add(BuildClusteredLine(currentWords));
                 currentWords = [word];
-                currentY = word.BoundingBox.Y;
+                currentCenterY = wy;
             }
         }
         if (currentWords.Count > 0)
@@ -532,6 +541,13 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
             // Find the first SUBTOTAL/TOTAL line after the table header
             if (tableHeaderIndex != -1 && firstTotalIndex == -1)
             {
+                // A split table column header (e.g. lone "TOTAL" or "DSCTO TOTAL" with no digits) must NOT close the product zone.
+                var alphaOnly = NumberNoiseRegex().Replace(upper, " ").Trim();
+                if (!upper.Any(char.IsDigit) && TableHeaderRowRegex().IsMatch(alphaOnly))
+                {
+                    continue;
+                }
+
                 // To avoid matching "Colesterol Total" in a product description, 
                 // we require it to be SUBTOTAL, or a specific total phrase, or TOTAL followed by a number
                 if (upper.Contains("SUBTOTAL", StringComparison.Ordinal) ||
@@ -1154,7 +1170,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
                 var next = lines[i + 1];
                 if (IsNumbersOnlyPriceRow(current.Text, separator) && IsDescriptionOnlyRow(next.Text, separator))
                 {
-                    var combined = TryParseLineItem(MultiplyMarkerRegex().Replace(current.Text, " ") + " " + next.Text, separator);
+                    var combined = TryParseLineItem(NormalizePriceRow(current.Text) + " " + next.Text, separator);
                     if (combined != null)
                     {
                         lineItems.Add((combined, [.. current.Words, .. next.Words]));
@@ -1164,7 +1180,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
                 }
                 else if (IsDescriptionOnlyRow(current.Text, separator) && IsNumbersOnlyPriceRow(next.Text, separator))
                 {
-                    var combined = TryParseLineItem(MultiplyMarkerRegex().Replace(next.Text, " ") + " " + current.Text, separator);
+                    var combined = TryParseLineItem(NormalizePriceRow(next.Text) + " " + current.Text, separator);
                     if (combined != null)
                     {
                         lineItems.Add((combined, [.. current.Words, .. next.Words]));
@@ -1178,22 +1194,30 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
         return lineItems;
     }
 
+    private static string NormalizePriceRow(string text)
+    {
+        var stripped = MultiplyMarkerRegex().Replace(text, " ");
+        return OcrDigitBearingRegex().Replace(stripped, m =>
+            m.Value.Any(char.IsDigit)
+                ? m.Value.Replace('O', '0').Replace('o', '0').Replace('l', '1').Replace('I', '1')
+                : m.Value);
+    }
+
     private static bool IsNumbersOnlyPriceRow(string text, DecimalSeparator separator)
     {
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
-        // Allow optional multiplication marker "x" / "X" (e.g. "2 x 1.50 3.00") but reject rows with real words.
-        var stripped = MultiplyMarkerRegex().Replace(text, " ");
-        if (stripped.Any(char.IsLetter))
+        var normalized = NormalizePriceRow(text);
+        if (normalized.Any(char.IsLetter))
             return false;
 
-        var matches = NumberTokenRegex().Matches(stripped);
+        var matches = NumberTokenRegex().Matches(normalized);
         if (matches.Count < 2)
             return false;
 
         // Require at least one decimal amount so bare serial/date numbers aren't paired with random text.
-        return EnumerateAmounts(stripped, separator).Any(a => a.Value > 0m);
+        return EnumerateAmounts(normalized, separator).Any(a => a.Value > 0m);
     }
 
     private static bool IsDescriptionOnlyRow(string text, DecimalSeparator separator)

@@ -135,6 +135,33 @@ public class SpanishReceiptExtractionTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Split_table_header_with_lone_TOTAL_column_does_not_close_product_zone()
+    {
+        static OcrWord W(string text, float x, float y, float w = 120f) => new()
+        {
+            Text = text,
+            Confidence = 0.95f,
+            BoundingBox = new BoundingBox { X = x, Y = y, Width = w, Height = 24f },
+        };
+
+        // Slight tilt pushes the rightmost "TOTAL" column header onto the next Y cluster below "CANT PVP UNI DSCTO".
+        var words = new List<OcrWord>
+        {
+            W("Farmacias Medicity", 150, 40, 400),
+            W("CANT", 40, 220, 70), W("PVP UNI", 220, 220, 100), W("DSCTO", 430, 222, 90),
+            W("TOTAL", 650, 250, 90),
+            W("12", 40, 300, 40), W("0.5900", 220, 302, 90), W("0.0000", 430, 304, 90), W("7.0800", 650, 306, 90),
+            W("DOLORGESIC CAP BLD 600MG CAJ*20", 40, 345, 420),
+            W("SUBTOTAL", 40, 440, 140), W("7.0800", 650, 440, 100),
+            W("TOTAL", 40, 500, 100), W("7.08", 650, 500, 90),
+        };
+
+        var r = new Pine.Infrastructure.Ai.Extraction.HeuristicFieldExtractor().ExtractFields(words);
+        r.LineItems!.Where(i => i.Kind == LineItemKind.Product).Should().ContainSingle(i =>
+            i.Description == "DOLORGESIC CAP BLD 600MG CAJ*20" && i.TotalPrice == 7.0800m);
+    }
+
+    [Fact]
     public void Scoreboard()
     {
         int merchant = 0, date = 0, total = 0, tax = 0, taxDocs = 0;
