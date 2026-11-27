@@ -134,7 +134,7 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
         var image = SkiaImagePreprocessor.Decode(encoded);
         var decodeMs = stage.ElapsedMilliseconds;
         stage.Restart();
-        var boxes = Detect(det, image);
+        var boxes = Detect(det, image, out var recoveredBoxes);
         var detectMs = stage.ElapsedMilliseconds;
         stage.Restart();
         if (boxes.Count > MaxLines)
@@ -164,7 +164,7 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
             }
         }
 
-        ScanDiagnostics.Report($"ocr stage_ms decode={decodeMs} detect={detectMs} crop={cropMs} recognise={stage.ElapsedMilliseconds} boxes={boxes.Count} size={image.Width}x{image.Height}");
+        ScanDiagnostics.Report($"ocr stage_ms decode={decodeMs} detect={detectMs} crop={cropMs} recognise={stage.ElapsedMilliseconds} boxes={boxes.Count} recovered={recoveredBoxes} size={image.Width}x{image.Height}");
         var words = new List<OcrWord>(boxes.Count);
         for (var i = 0; i < boxes.Count; i++)
         {
@@ -210,7 +210,7 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
         return (float)angle;
     }
 
-    private static IReadOnlyList<DetectedBox> Detect(InferenceSession det, BgrImage image)
+    private static IReadOnlyList<DetectedBox> Detect(InferenceSession det, BgrImage image, out int recoveredCount)
     {
         var input = SkiaImagePreprocessor.DetPreprocess(image);
         using var tensor = OrtValue.CreateTensorValueFromMemory(input.Tensor, [1, 3, input.Height, input.Width]);
@@ -219,7 +219,8 @@ public sealed partial class OnnxOcrEngine : IOcrEngine, IDisposable
         using var outputs = det.Run(runOptions, feeds, det.OutputNames);
 
         var map = outputs[0].GetTensorDataAsSpan<float>();
-        return DbPostProcessor.Process(map, input.Width, input.Height, image.Width, image.Height);
+        var boxes = DbPostProcessor.Process(map, input.Width, input.Height, image.Width, image.Height);
+        return DbPostProcessor.RecoverUncoveredRowBoxes(map, input.Width, input.Height, image.Width, image.Height, boxes, out recoveredCount);
     }
 
     private static void Recognise(

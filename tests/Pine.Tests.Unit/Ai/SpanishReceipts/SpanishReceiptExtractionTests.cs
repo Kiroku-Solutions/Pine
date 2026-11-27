@@ -162,6 +162,52 @@ public class SpanishReceiptExtractionTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Supermarket_receipt_with_sku_codes_glued_cents_and_split_decimal_tax_extracts_all_items_and_reconciles()
+    {
+        static OcrWord W(string text, float x, float y, float w = 120f) => new()
+        {
+            Text = text,
+            Confidence = 0.96f,
+            BoundingBox = new BoundingBox { X = x, Y = y, Width = w, Height = 30f },
+        };
+
+        // Real-world POS receipt (Tiendas Tuti): 6-digit SKU prefix on every item, "3 EN 1" inside a product name,
+        // truncated "CEBO.30" sub-dollar price, and OCR-split "0." + "99" on the IVA row.
+        var words = new List<OcrWord>
+        {
+            W("TIENDAS TUTI TIDE S.A", 200, 30, 420),
+            W("RUC: 0993152161001", 220, 70, 380),
+            W("CODIGO DESCR. CANT. P.UNIT", 60, 220, 560), W("VALOR", 740, 220, 100),
+            W("000847", 80, 270, 100), W("CAFE EN POLVO", 200, 270, 260), W("1.03", 760, 270, 80),
+            W("002331", 80, 310, 100), W("CAFE INSTANTANEO", 200, 310, 320), W("3 EN 1 1.73", 540, 310, 300),
+            W("002331", 80, 350, 100), W("CAFE INSTANTANEO", 200, 350, 320), W("3 EN 1 1.73", 540, 350, 300),
+            W("000847", 80, 390, 100), W("CAFE EN POLVO", 200, 390, 260), W("1.03", 760, 390, 80),
+            W("001589", 80, 430, 100), W("GASEOSA MANZANA", 200, 430, 300), W("0.22", 760, 430, 80),
+            W("000856", 80, 470, 100), W("PAPAS FRITAS CREMA", 200, 470, 380), W("Y CEBO.30", 600, 470, 240),
+            W("000856", 80, 510, 100), W("PAPAS FRITAS CREMA Y", 200, 510, 420), W("CEBO.30", 640, 510, 200),
+            W("001161", 80, 550, 100), W("BEBIDA GASEOSA BLANCA", 200, 550, 420), W("0.23", 760, 550, 80),
+            W("000162", 80, 590, 100), W("FUNDAS PLASTICAS", 200, 590, 320), W("0.03", 760, 590, 80),
+            W("SUBTOTAL", 60, 640, 160), W("6.60", 760, 640, 80),
+            W("I V.A. 15%", 60, 680, 200), W("0.", 760, 680, 30), W("99", 792, 680, 48),
+            W("TOTAL", 60, 720, 120), W("7.59", 760, 720, 80),
+        };
+
+        var r = new Pine.Infrastructure.Ai.Extraction.HeuristicFieldExtractor().ExtractFields(words);
+        r.Merchant.Should().Be("TIENDAS TUTI TIDE S.A");
+        r.TotalAmount.Should().Be(7.59m);
+        r.TaxAmount.Should().Be(0.99m);
+
+        var products = r.LineItems!.Where(i => i.Kind == LineItemKind.Product).ToList();
+        products.Should().HaveCount(9);
+        products.Sum(p => p.TotalPrice).Should().Be(6.60m);
+        products[1].Quantity.Should().Be(1m);
+        products[1].Description.Should().Contain("3 EN 1");
+        products[5].TotalPrice.Should().Be(0.30m);
+        products[6].TotalPrice.Should().Be(0.30m);
+        r.LineItems!.Sum(i => i.TotalPrice).Should().Be(7.59m);
+    }
+
+    [Fact]
     public void Scoreboard()
     {
         int merchant = 0, date = 0, total = 0, tax = 0, taxDocs = 0;

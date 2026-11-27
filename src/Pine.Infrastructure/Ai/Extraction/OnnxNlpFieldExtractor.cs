@@ -64,6 +64,17 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
     [GeneratedRegex(@"(?<=^|\s)(?:\$|€|£)?\d+(?:[.,]\d+)*(?=$|\s)", RegexOptions.Compiled)]
     private static partial Regex NumberTokenRegex();
 
+    // A sub-dollar price whose leading zero was overwritten by a truncated product description ("CEBO.30" -> 0.30).
+    [GeneratedRegex(@"(?<=[A-Za-z])([.,]\d{2})$", RegexOptions.Compiled)]
+    private static partial Regex GluedTrailingCentsRegex();
+
+    // OCR sometimes splits a decimal price into two touching boxes ("0." + "99" or "7," + "59").
+    [GeneratedRegex(@"\d[.,]$", RegexOptions.Compiled)]
+    private static partial Regex TrailingDecimalPrefixRegex();
+
+    [GeneratedRegex(@"^\d{2}(?:\d{2})?$", RegexOptions.Compiled)]
+    private static partial Regex PureCentsTokenRegex();
+
     // Multiple spaces collapse
     [GeneratedRegex(@"\s{2,}", RegexOptions.Compiled)]
     private static partial Regex MultipleSpacesRegex();
@@ -497,7 +508,28 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
     private static ClusteredLine BuildClusteredLine(List<OcrWord> words)
     {
         var sorted = words.OrderBy(w => w.BoundingBox.X).ToList();
-        string text = string.Join(" ", sorted.Select(w => w.Text));
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            if (i > 0)
+            {
+                var prev = sorted[i - 1];
+                var curr = sorted[i];
+                var gap = curr.BoundingBox.X - prev.BoundingBox.Right;
+                var maxJoinGap = Math.Max(prev.BoundingBox.Height, curr.BoundingBox.Height) * 0.75f;
+                var isSplitDecimal = gap <= maxJoinGap
+                    && TrailingDecimalPrefixRegex().IsMatch(prev.Text)
+                    && PureCentsTokenRegex().IsMatch(curr.Text);
+                if (!isSplitDecimal)
+                {
+                    sb.Append(' ');
+                }
+            }
+
+            sb.Append(sorted[i].Text);
+        }
+
+        string text = sb.ToString();
         float avgY = sorted.Average(w => w.BoundingBox.Y);
         float minX = sorted.Min(w => w.BoundingBox.X);
         float maxX = sorted.Max(w => w.BoundingBox.Right);
@@ -1296,11 +1328,9 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
         // Extract number tokens
         var numberMatches = NumberTokenRegex().Matches(lineText);
-        if (numberMatches.Count == 0)
-            return null;
 
         // Parse numbers
-        var numbers = new List<(decimal Value, int Start, int End)>();
+        var numbers = new List<(decimal Value, int Start, int End, string Raw)>();
         foreach (Match m in numberMatches)
         {
             string numStr = m.Value.Replace("$", "").Replace("€", "").Replace("£", "").Trim();
@@ -1311,12 +1341,34 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
             if (ReceiptNumberParser.TryParseToken(numStr, separator, out decimal val) && val >= 0)
             {
-                numbers.Add((val, m.Index, m.Index + m.Length));
+                numbers.Add((val, m.Index, m.Index + m.Length, numStr));
+            }
+        }
+
+        // Thermal POS printers often truncate long product names right into a sub-dollar price ("CEBO.30" -> 0.30).
+        if (numbers.Count == 0 && GluedTrailingCentsRegex().Match(lineText) is { Success: true } glued)
+        {
+            var synthetic = "0" + glued.Groups[1].Value;
+            if (ReceiptNumberParser.TryParseToken(synthetic, separator, out decimal gluedVal) && gluedVal > 0)
+            {
+                numbers.Add((gluedVal, glued.Groups[1].Index, glued.Groups[1].Index + glued.Groups[1].Length, synthetic));
             }
         }
 
         if (numbers.Count == 0)
             return null;
+
+        // If 3 numbers appear and the first two are bare integers embedded in product text (e.g. "CAFE 3 EN 1 1.73")
+        // whose product does not equal the third number, keep them in the description rather than treating them as qty/unit.
+        if (numbers.Count == 3
+            && !numbers[0].Raw.Contains('.') && !numbers[0].Raw.Contains(',')
+            && !numbers[1].Raw.Contains('.') && !numbers[1].Raw.Contains(',')
+            && Math.Abs(numbers[0].Value * numbers[1].Value - numbers[2].Value) > Math.Max(0.02m, numbers[2].Value * 0.005m)
+            && lineText[..numbers[0].Start].Any(char.IsLetter)
+            && lineText[numbers[0].End..numbers[1].Start].Any(char.IsLetter))
+        {
+            numbers = [numbers[2]];
+        }
 
         // Extract description (text minus numbers)
         string descCandidate = lineText;
@@ -1405,7 +1457,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
         // If there is only 1 number and it's a small integer without decimals, it's highly likely part of a description (e.g. "5 partes")
         if (numbers.Count == 1)
         {
-            string originalStr = numberMatches[0].Value;
+            string originalStr = numbers[0].Raw;
             if (!originalStr.Contains('.') && !originalStr.Contains(',') && totalPrice < 100)
             {
                 return null;

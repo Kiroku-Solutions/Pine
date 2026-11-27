@@ -149,6 +149,397 @@ internal static class DbPostProcessor
         return order.Select(i => new DetectedBox(boxes[i], scores[i])).ToList();
     }
 
+    /// <summary>
+    /// Recovers horizontal text spans (such as tightly-stacked receipt price columns) that the detector
+    /// merged into multi-row vertical blobs or rejected due to low bounding-box mean probability, using
+    /// the detector's own probability map along already-detected horizontal rows.
+    /// </summary>
+    internal static IReadOnlyList<DetectedBox> RecoverUncoveredRowBoxes(
+        ReadOnlySpan<float> prob,
+        int mapWidth,
+        int mapHeight,
+        int origWidth,
+        int origHeight,
+        IReadOnlyList<DetectedBox> detected,
+        out int recoveredCount)
+    {
+        recoveredCount = 0;
+        if (detected.Count < 3 || mapWidth <= 0 || mapHeight <= 0 || origWidth <= 0 || origHeight <= 0)
+        {
+            return detected;
+        }
+
+        var bounds = new (double MinX, double MaxX, double MinY, double MaxY, double W, double H, double Cx, double Cy)[detected.Count];
+        for (var i = 0; i < detected.Count; i++)
+        {
+            var q = detected[i].Quad;
+            var minX = Math.Min(Math.Min(q[0].X, q[1].X), Math.Min(q[2].X, q[3].X));
+            var maxX = Math.Max(Math.Max(q[0].X, q[1].X), Math.Max(q[2].X, q[3].X));
+            var minY = Math.Min(Math.Min(q[0].Y, q[1].Y), Math.Min(q[2].Y, q[3].Y));
+            var maxY = Math.Max(Math.Max(q[0].Y, q[1].Y), Math.Max(q[2].Y, q[3].Y));
+            bounds[i] = (minX, maxX, minY, maxY, maxX - minX, maxY - minY, (minX + maxX) * 0.5, (minY + maxY) * 0.5);
+        }
+
+        var allHeights = bounds.Select(b => b.H).Where(h => h > 0).OrderBy(h => h).ToArray();
+        if (allHeights.Length == 0)
+        {
+            return detected;
+        }
+
+        var initialMedH = allHeights[allHeights.Length / 2];
+
+        // Tall vertical components that span multiple text rows (common when PP-OCRv5 merges stacked price digits).
+        var verticalIndices = new HashSet<int>();
+        var normalIndices = new List<int>(detected.Count);
+        for (var i = 0; i < detected.Count; i++)
+        {
+            if (bounds[i].H > initialMedH * 1.65 && bounds[i].H > bounds[i].W * 1.1)
+            {
+                verticalIndices.Add(i);
+            }
+            else
+            {
+                normalIndices.Add(i);
+            }
+        }
+
+        if (normalIndices.Count < 3)
+        {
+            return detected;
+        }
+
+        var normalHeights = normalIndices.Select(i => bounds[i].H).OrderBy(h => h).ToArray();
+        var medH = normalHeights[normalHeights.Length / 2];
+
+        // Estimate slight page tilt from wide horizontal boxes so row scans stay aligned on tilted photos.
+        var slope = EstimateHorizontalSlope(detected, bounds, normalIndices);
+
+        // Group normal boxes into horizontal rows by deskewed center Y.
+        var rows = new List<List<int>>();
+        var rowDeskewedY = new List<double>();
+        foreach (var idx in normalIndices.OrderBy(i => bounds[i].Cy - (slope * bounds[i].Cx)))
+        {
+            var dy = bounds[idx].Cy - (slope * bounds[idx].Cx);
+            var matched = -1;
+            for (var r = 0; r < rows.Count; r++)
+            {
+                if (Math.Abs(rowDeskewedY[r] - dy) <= medH * 0.55)
+                {
+                    matched = r;
+                    break;
+                }
+            }
+
+            if (matched >= 0)
+            {
+                rows[matched].Add(idx);
+                rowDeskewedY[matched] = rows[matched].Average(i => bounds[i].Cy - (slope * bounds[i].Cx));
+            }
+            else
+            {
+                rows.Add([idx]);
+                rowDeskewedY.Add(dy);
+            }
+        }
+
+        var rowCentersY = rows.Select(r => r.Average(i => bounds[i].Cy)).ToArray();
+        var rowCentersX = rows.Select(r => r.Average(i => bounds[i].Cx)).ToArray();
+
+        // Only drop tall vertical boxes that actually span at least 2 distinct horizontal rows.
+        var droppedIndices = new HashSet<int>();
+        foreach (var vi in verticalIndices)
+        {
+            var vb = bounds[vi];
+            var rowsSpanned = 0;
+            for (var r = 0; r < rows.Count; r++)
+            {
+                var yAtV = rowCentersY[r] + (slope * (vb.Cx - rowCentersX[r]));
+                if (yAtV >= vb.MinY && yAtV <= vb.MaxY)
+                {
+                    rowsSpanned++;
+                }
+            }
+
+            if (rowsSpanned >= 2)
+            {
+                droppedIndices.Add(vi);
+            }
+            else
+            {
+                normalIndices.Add(vi);
+            }
+        }
+
+        // Rasterize normal boxes into a map-resolution coverage mask.
+        var sx = (double)mapWidth / origWidth;
+        var sy = (double)mapHeight / origHeight;
+        var covered = new bool[mapWidth * mapHeight];
+        var wideCovered = new bool[mapWidth * mapHeight];
+        foreach (var idx in normalIndices)
+        {
+            var b = bounds[idx];
+            var isWide = b.W > medH * 2.5;
+            var x0 = Math.Clamp((int)Math.Floor(b.MinX * sx), 0, mapWidth - 1);
+            var x1 = Math.Clamp((int)Math.Ceiling(b.MaxX * sx), 0, mapWidth - 1);
+            var y0 = Math.Clamp((int)Math.Floor(b.MinY * sy), 0, mapHeight - 1);
+            var y1 = Math.Clamp((int)Math.Ceiling(b.MaxY * sy), 0, mapHeight - 1);
+            for (var y = y0; y <= y1; y++)
+            {
+                var rowOff = y * mapWidth;
+                for (var x = x0; x <= x1; x++)
+                {
+                    covered[rowOff + x] = true;
+                    if (isWide)
+                    {
+                        wideCovered[rowOff + x] = true;
+                    }
+                }
+            }
+        }
+
+        var active = new bool[mapWidth];
+        var blockedByWide = new bool[mapWidth];
+        var colMax = new float[mapWidth];
+        var recovered = new List<DetectedBox>();
+
+        for (var ri = 0; ri < rows.Count; ri++)
+        {
+            var row = rows[ri];
+            var rowCy = rowCentersY[ri];
+            var rowCx = rowCentersX[ri];
+            var rowH = Math.Max(medH * 0.85, row.Average(i => bounds[i].H));
+
+            var minPitch = double.MaxValue;
+            if (ri > 0)
+            {
+                minPitch = Math.Min(minPitch, rowCy - rowCentersY[ri - 1]);
+            }
+
+            if (ri + 1 < rows.Count)
+            {
+                minPitch = Math.Min(minPitch, rowCentersY[ri + 1] - rowCy);
+            }
+
+            var cropH = Math.Max(medH * 0.6, Math.Min(rowH * 1.05, minPitch * 1.02));
+            var halfBand = cropH * 0.22;
+
+            Array.Clear(active);
+            Array.Clear(blockedByWide);
+            Array.Clear(colMax);
+
+            for (var x = 0; x < mapWidth; x++)
+            {
+                var origX = (x + 0.5) / sx;
+                var yAtX = rowCy + (slope * (origX - rowCx));
+                var my0 = Math.Clamp((int)Math.Floor((yAtX - halfBand) * sy), 0, mapHeight - 1);
+                var my1 = Math.Clamp((int)Math.Ceiling((yAtX + halfBand) * sy), 0, mapHeight - 1);
+                var total = my1 - my0 + 1;
+                var cov = 0;
+                var wideCov = 0;
+                var mp = 0f;
+                for (var y = my0; y <= my1; y++)
+                {
+                    var off = (y * mapWidth) + x;
+                    if (covered[off])
+                    {
+                        cov++;
+                    }
+
+                    if (wideCovered[off])
+                    {
+                        wideCov++;
+                    }
+
+                    var p = prob[off];
+                    if (p > mp)
+                    {
+                        mp = p;
+                    }
+                }
+
+                colMax[x] = mp;
+                blockedByWide[x] = wideCov * 2 >= total;
+                if (cov * 2 < total && mp > DefaultThreshold)
+                {
+                    active[x] = true;
+                }
+            }
+
+            var maxGap = Math.Max(4, (int)(rowH * 1.15 * sx));
+            var spans = new List<(int X0, int X1)>();
+            var curStart = -1;
+            var lastOn = -1;
+            for (var x = 0; x < mapWidth; x++)
+            {
+                if (active[x])
+                {
+                    if (curStart == -1)
+                    {
+                        curStart = x;
+                    }
+
+                    lastOn = x;
+                }
+                else if (curStart != -1 && (blockedByWide[x] || x - lastOn > maxGap))
+                {
+                    spans.Add((curStart, lastOn));
+                    curStart = -1;
+                }
+            }
+
+            if (curStart != -1)
+            {
+                spans.Add((curStart, lastOn));
+            }
+
+            foreach (var (rx0, rx1) in spans)
+            {
+                var spanMapW = rx1 - rx0 + 1;
+                if (spanMapW < 4)
+                {
+                    continue;
+                }
+
+                var peak = 0f;
+                for (var x = rx0; x <= rx1; x++)
+                {
+                    if (colMax[x] > peak)
+                    {
+                        peak = colMax[x];
+                    }
+                }
+
+                if (peak < 0.75f)
+                {
+                    continue;
+                }
+
+                var padX = Math.Max(cropH * 0.25, 6);
+                var bx0 = Math.Max(0, (rx0 / sx) - padX);
+                var bx1 = Math.Min(origWidth, ((rx1 + 1) / sx) + padX);
+                if (bx1 - bx0 < cropH * 0.45)
+                {
+                    continue;
+                }
+
+                // Absorb an immediately adjacent tiny fragment on the same row (e.g. "7." next to "59")
+                // so a split decimal price is recognised as a single intact token.
+                foreach (var existingIdx in row)
+                {
+                    if (droppedIndices.Contains(existingIdx))
+                    {
+                        continue;
+                    }
+
+                    var eb = bounds[existingIdx];
+                    if (eb.W > rowH * 2.5)
+                    {
+                        continue;
+                    }
+
+                    var touchesRight = eb.MinX >= bx1 - padX && (eb.MinX - bx1) <= rowH * 0.9;
+                    var touchesLeft = eb.MaxX <= bx0 + padX && (bx0 - eb.MaxX) <= rowH * 0.9;
+                    if (touchesRight || touchesLeft)
+                    {
+                        bx0 = Math.Min(bx0, eb.MinX);
+                        bx1 = Math.Max(bx1, eb.MaxX);
+                        droppedIndices.Add(existingIdx);
+                    }
+                }
+
+                var yLeft = rowCy + (slope * (bx0 - rowCx));
+                var yRight = rowCy + (slope * (bx1 - rowCx));
+                var halfH = cropH * 0.52;
+                var quad = new[]
+                {
+                    new Point2(Math.Clamp(Math.Round(bx0), 0, origWidth), Math.Clamp(Math.Round(yLeft - halfH), 0, origHeight)),
+                    new Point2(Math.Clamp(Math.Round(bx1), 0, origWidth), Math.Clamp(Math.Round(yRight - halfH), 0, origHeight)),
+                    new Point2(Math.Clamp(Math.Round(bx1), 0, origWidth), Math.Clamp(Math.Round(yRight + halfH), 0, origHeight)),
+                    new Point2(Math.Clamp(Math.Round(bx0), 0, origWidth), Math.Clamp(Math.Round(yLeft + halfH), 0, origHeight)),
+                };
+                recovered.Add(new DetectedBox(quad, peak));
+            }
+        }
+
+        if (recovered.Count == 0 && droppedIndices.Count == 0)
+        {
+            return detected;
+        }
+
+        recoveredCount = recovered.Count;
+        var merged = new List<DetectedBox>(detected.Count - droppedIndices.Count + recovered.Count);
+        for (var i = 0; i < detected.Count; i++)
+        {
+            if (!droppedIndices.Contains(i))
+            {
+                merged.Add(detected[i]);
+            }
+        }
+
+        merged.AddRange(recovered);
+
+        var order = Enumerable.Range(0, merged.Count)
+            .OrderBy(i => merged[i].Quad[0].Y)
+            .ThenBy(i => merged[i].Quad[0].X)
+            .ToArray();
+        for (var i = 0; i < order.Length - 1; i++)
+        {
+            for (var j = i; j >= 0; j--)
+            {
+                var a = merged[order[j]].Quad;
+                var b = merged[order[j + 1]].Quad;
+                if (Math.Abs(b[0].Y - a[0].Y) < RowTolerance && b[0].X < a[0].X)
+                {
+                    (order[j], order[j + 1]) = (order[j + 1], order[j]);
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        return order.Select(i => merged[i]).ToList();
+    }
+
+    private static double EstimateHorizontalSlope(
+        IReadOnlyList<DetectedBox> detected,
+        (double MinX, double MaxX, double MinY, double MaxY, double W, double H, double Cx, double Cy)[] bounds,
+        List<int> normalIndices)
+    {
+        var slopes = new List<double>();
+        foreach (var i in normalIndices)
+        {
+            if (bounds[i].W < bounds[i].H * 2.0)
+            {
+                continue;
+            }
+
+            var q = detected[i].Quad;
+            var dx = q[1].X - q[0].X;
+            var dy = q[1].Y - q[0].Y;
+            if (dx <= 1)
+            {
+                continue;
+            }
+
+            var s = dy / dx;
+            if (Math.Abs(s) <= 0.22) // within ~12 degrees
+            {
+                slopes.Add(s);
+            }
+        }
+
+        if (slopes.Count < 3)
+        {
+            return 0;
+        }
+
+        slopes.Sort();
+        var median = slopes[slopes.Count / 2];
+        return Math.Abs(median) >= 0.008 ? median : 0;
+    }
+
     private static (double X, double Y) Normalised(double x, double y)
     {
         var n = Math.Sqrt((x * x) + (y * y));

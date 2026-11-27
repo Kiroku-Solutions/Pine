@@ -130,4 +130,45 @@ public sealed class DbPostProcessorTests
         boxes.Should().HaveCount(2);
         boxes[0].Quad[0].X.Should().BeLessThan(boxes[1].Quad[0].X);
     }
+
+    [Fact]
+    public void RecoverUncoveredRowBoxes_slices_a_merged_vertical_price_column_back_into_one_box_per_row()
+    {
+        // Three horizontal text rows on the left, plus one continuous tall vertical probability strip on the right
+        // simulating PP-OCRv5 merging tightly-stacked receipt prices (whose boxMean is below 0.7 or height >> rowH).
+        const int w = 320;
+        const int h = 160;
+        var map = new float[w * h];
+
+        void Fill(int x0, int x1, int y0, int y1, float val)
+        {
+            for (var y = y0; y <= y1; y++)
+            {
+                for (var x = x0; x <= x1; x++)
+                {
+                    map[(y * w) + x] = val;
+                }
+            }
+        }
+
+        // Three left-side product labels
+        Fill(20, 180, 20, 32, 0.95f);
+        Fill(20, 180, 56, 68, 0.95f);
+        Fill(20, 180, 92, 104, 0.95f);
+
+        // Tall vertical right-column probability strip spanning all three rows, with a hollow/faint gap so boxMean < 0.7
+        // (or merged into a single tall vertical blob that spans 3 rows).
+        Fill(250, 290, 20, 104, 0.95f);
+        Fill(265, 275, 22, 102, 0.1f); // thin interior gap drops bbox mean < 0.7 like a real decimal-column merge
+
+        var initial = DbPostProcessor.Process(map, w, h, w, h);
+        var recovered = DbPostProcessor.RecoverUncoveredRowBoxes(map, w, h, w, h, initial, out var recoveredCount);
+
+        recoveredCount.Should().Be(3, "each horizontal row should recover its right-hand price box");
+        var rightBoxes = recovered.Where(b => b.Quad.Min(p => p.X) >= 230).OrderBy(b => b.Quad.Min(p => p.Y)).ToList();
+        rightBoxes.Should().HaveCount(3);
+        rightBoxes[0].Quad.Min(p => p.Y).Should().BeLessThan(35);
+        rightBoxes[1].Quad.Min(p => p.Y).Should().BeInRange(35, 70);
+        rightBoxes[2].Quad.Min(p => p.Y).Should().BeGreaterThan(70);
+    }
 }
