@@ -25,9 +25,10 @@
     <ApplicationDisplayVersion>$(VersionPrefix)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
-    <!-- MediatR assembly scanning, EF Core, and Avalonia XAML rely on reflection; keep trimming/AOT off in Release. -->
+    <!-- MediatR assembly scanning, EF Core, and Avalonia XAML rely on reflection; keep trimming/AOT/marshal-methods off in Release. -->
     <PublishTrimmed>false</PublishTrimmed>
     <RunAOTCompilation>false</RunAOTCompilation>
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
     <!-- Phones are arm64 (~99% of physical devices). Pass -p:RuntimeIdentifiers="android-arm64;android-x64" when targeting x64 emulators. -->
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">android-arm64</RuntimeIdentifiers>
     <!-- A Debug APK must run when installed with plain `adb install` (no IDE fast-deployment session). -->
