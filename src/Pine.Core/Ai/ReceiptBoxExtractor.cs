@@ -12,7 +12,7 @@ namespace Pine.Core.Ai;
 /// </summary>
 public static partial class ReceiptBoxExtractor
 {
-    [GeneratedRegex(@"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})*[.,]\d{2}|\d+(?:[.,]\d{1,2})?)(?![\d])", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})*[.,]\d{2}(?:\d{2})?|\d+(?:[.,]\d{1,2}|[.,]\d{4})?)(?![\d])", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
     private static partial Regex AmountTokenRegex();
 
     /// <summary>
@@ -209,7 +209,7 @@ public static partial class ReceiptBoxExtractor
         else if (hasComma)
         {
             var afterComma = token.Length - token.LastIndexOf(',') - 1;
-            if (separator == DecimalSeparator.Comma || afterComma is 1 or 2)
+            if (separator == DecimalSeparator.Comma || afterComma is 1 or 2 or 4)
             {
                 normalized = token.Replace(',', '.');
             }

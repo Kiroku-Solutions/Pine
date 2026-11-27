@@ -50,10 +50,10 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
     // ===== COMPILED REGEX PATTERNS =====
 
-    // Amount pattern: numbers with exactly 2 decimal places (prices)
-    // The number must stand alone (no digit or separator glued before or after), so "1234,56" is not read as
-    // "234,56" and "12.345" is not read as "12.34"; and a percentage ("12,00%", "6.25%") is a rate, not an amount.
-    [GeneratedRegex(@"(?<![\d.,])(\d+(?:[.,]\d{3})*[.,]\d{2})(?![\d])(?!\s*%)", RegexOptions.Compiled)]
+    // Amount pattern: numbers with 2 decimal places (standard prices) or 4 decimal places (LatAm/SRI electronic invoices
+    // like 0.5900, 7.0800, 18.2420). Never 3 decimal places, which can be thousands grouping (60.000).
+    // The number must stand alone (no digit or separator glued before or after), and percentages ("12,00%", "6.25%") are excluded.
+    [GeneratedRegex(@"(?<![\d.,])(\d+(?:[.,]\d{3})*[.,]\d{2}(?:\d{2})?)(?![\d])(?!\s*%)", RegexOptions.Compiled)]
     private static partial Regex AmountRegex();
 
     // Integer amounts with grouping ("1,591,600", "45.900"); only used once the document's separator is known.
@@ -114,6 +114,9 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
 
     [GeneratedRegex(@"[\d.,$%@*:()#-]+", RegexOptions.Compiled)]
     private static partial Regex NumberNoiseRegex();
+
+    [GeneratedRegex(@"\b[xX]\b", RegexOptions.Compiled)]
+    private static partial Regex MultiplyMarkerRegex();
 
     [GeneratedRegex(@"\b(?:PROPINA|SERVICIO|TIP|GRATUITY|SERVICE\s+CHARGE|SERV\w*\s*(?:CHARGE|CHG)|SVC|SERVICE(?=[\s:(]*\d+(?:[.,]\d+)?\s*%))\b", RegexOptions.Compiled)]
     private static partial Regex TipLineRegex();
@@ -223,7 +226,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
     private static partial Regex FuzzySubtotalRegex();
 
     // Words that name a table column; a row made only of them is the header, never an item.
-    [GeneratedRegex(@"^(?:(?:DESCRIPTION|DESCRIPCION|DESCRIP|QTY|QUANTITY|CANT|CANTIDAD|UNIT|PRICE|PRECIO|AMOUNT|VALOR|IMPORTE|ITEM|ITEMS|ARTICULO|DETALLE|CODIGO|COD|TOTAL|P|U|UND)[\s.]*)+$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:(?:DESCRIPTION|DESCRIPCION|DESCRIP|QTY|QUANTITY|CANT|CANTIDAD|UNIT|UNI|PVP|DSCTO|DESC|PRICE|PRECIO|AMOUNT|VALOR|IMPORTE|ITEM|ITEMS|ARTICULO|DETALLE|CODIGO|COD|TOTAL|P|U|UND)[\s.]*)+$", RegexOptions.Compiled)]
     private static partial Regex TableHeaderRowRegex();
 
     [GeneratedRegex(@"\s+(?:DESCRIPTION|QTY|QUANTITY|UNIT PRICE|PRICE|AMOUNT|CANTIDAD|PRECIO|VALOR|IMPORTE)$", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
@@ -505,7 +508,7 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
         // Table header detection: look for lines containing column headers
         string[] tableHeaderKeywords =
         [
-            "DESCRIPCION", "PRECIO", "CANT", "CANTIDAD", "UNIT", "P. UNIT", "COD",
+            "DESCRIPCION", "PRECIO", "CANT", "CANTIDAD", "UNIT", "P. UNIT", "PVP", "DSCTO", "P.UNI", "COD",
             "DESCRIPTION", "QTY", "QUANTITY", "PRICE", "AMOUNT", "DETALLE", "ARTICULO", "IMPORTE", "VALOR",
         ];
         int tableHeaderIndex = -1;
@@ -1139,10 +1142,90 @@ public sealed partial class HeuristicFieldExtractor : INlpFieldExtractor
             if (item != null)
             {
                 lineItems.Add((item, lines[i].Words));
+                continue;
+            }
+
+            // Two-row product layouts common on LatAm/SRI thermal receipts (e.g. Farmacias Medicity, Fybeca, Supermaxi):
+            // Layout A: numbers row ("12 0.5900 0.0000 7.0800") followed by description row ("DOLORGESIC CAP BLD 600MG CAJ*20")
+            // Layout B: description row followed by numbers row
+            if (i + 1 < end && i + 1 < lines.Count)
+            {
+                var current = lines[i];
+                var next = lines[i + 1];
+                if (IsNumbersOnlyPriceRow(current.Text, separator) && IsDescriptionOnlyRow(next.Text, separator))
+                {
+                    var combined = TryParseLineItem(MultiplyMarkerRegex().Replace(current.Text, " ") + " " + next.Text, separator);
+                    if (combined != null)
+                    {
+                        lineItems.Add((combined, [.. current.Words, .. next.Words]));
+                        i++;
+                        continue;
+                    }
+                }
+                else if (IsDescriptionOnlyRow(current.Text, separator) && IsNumbersOnlyPriceRow(next.Text, separator))
+                {
+                    var combined = TryParseLineItem(MultiplyMarkerRegex().Replace(next.Text, " ") + " " + current.Text, separator);
+                    if (combined != null)
+                    {
+                        lineItems.Add((combined, [.. current.Words, .. next.Words]));
+                        i++;
+                        continue;
+                    }
+                }
             }
         }
 
         return lineItems;
+    }
+
+    private static bool IsNumbersOnlyPriceRow(string text, DecimalSeparator separator)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        // Allow optional multiplication marker "x" / "X" (e.g. "2 x 1.50 3.00") but reject rows with real words.
+        var stripped = MultiplyMarkerRegex().Replace(text, " ");
+        if (stripped.Any(char.IsLetter))
+            return false;
+
+        var matches = NumberTokenRegex().Matches(stripped);
+        if (matches.Count < 2)
+            return false;
+
+        // Require at least one decimal amount so bare serial/date numbers aren't paired with random text.
+        return EnumerateAmounts(stripped, separator).Any(a => a.Value > 0m);
+    }
+
+    private static bool IsDescriptionOnlyRow(string text, DecimalSeparator separator)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length < 3 || !text.Any(char.IsLetter))
+            return false;
+
+        if (EnumerateAmounts(text, separator).Count > 0)
+            return false;
+
+        var upper = FoldUpper(text);
+        if (FooterStartRegex().IsMatch(upper) || PostalCodeRegex().IsMatch(upper) || IsTaxRow(upper)
+            || RoundingLineRegex().IsMatch(upper) || PaymentRowRegex().IsMatch(upper)
+            || TipLineRegex().IsMatch(upper) || DiscountLineRegex().IsMatch(upper) || DeliveryLineRegex().IsMatch(upper)
+            || TableHeaderRowRegex().IsMatch(NumberNoiseRegex().Replace(upper, " ").Trim())
+            || DocumentNumberRowRegex().IsMatch(upper))
+            return false;
+
+        foreach (var keyword in LineItemNoiseKeywords)
+        {
+            if (keyword.Length <= 4)
+            {
+                if (Regex.IsMatch(upper, $@"\b{Regex.Escape(keyword)}\b", RegexOptions.None, TimeSpan.FromMilliseconds(100)))
+                    return false;
+            }
+            else if (upper.Contains(keyword, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
