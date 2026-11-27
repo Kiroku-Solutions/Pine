@@ -80,7 +80,7 @@ public sealed class DefaultLocalAiProvider : IAIProvider, IDisposable
         _ownsDetector = detector is null;
         _detector = detector ?? CreateOpenCvDetector();
         _ownsOcr = ocrEngine is null;
-        _ocr = ocrEngine ?? new PaddleOcrEngine(loggerFactory?.CreateLogger<PaddleOcrEngine>());
+        _ocr = ocrEngine ?? CreatePaddleOcrEngine(loggerFactory);
         // No logger and no LoadModel call any more (TD-36): the extractor's only log record was a
         // failure to load an ONNX model that was never used for inference, and whose file has never
         // existed in this repository. Extraction was always heuristic.
@@ -90,9 +90,16 @@ public sealed class DefaultLocalAiProvider : IAIProvider, IDisposable
         _receiptLearner = receiptLearner;
     }
 
-    // Separate method: only a caller that really falls back to OpenCV resolves ReceiptDetector (Android never does).
+    // Separate methods returning interfaces: only a caller that really falls back to OpenCV/PaddleOCR
+    // resolves ReceiptDetector/PaddleOcrEngine (Android excludes OpenCvSharp and Sdcb.PaddleOCR from the APK).
+#pragma warning disable CA1859 // Returning concrete types exposes OpenCvSharp/Sdcb.PaddleOCR types to the caller's JIT metadata on Android.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static ReceiptDetector CreateOpenCvDetector() => new();
+    private static IReceiptDetector CreateOpenCvDetector() => new ReceiptDetector();
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static IOcrEngine CreatePaddleOcrEngine(ILoggerFactory? loggerFactory)
+        => new PaddleOcrEngine(loggerFactory?.CreateLogger<PaddleOcrEngine>());
+#pragma warning restore CA1859
 
     public async Task<bool> DetectReceiptAsync(Stream imageStream, CancellationToken cancellationToken = default)
     {

@@ -199,11 +199,24 @@ public static class PineInfrastructureServiceCollectionExtensions
         services.AddSingleton<IVaultDatabaseOpener, ScopedVaultDatabaseOpener>();
     }
 
-    // Its own method so that a head which never takes the OpenCV branch never JIT-resolves ReceiptDetector
-    // (whose body names OpenCvSharp) while compiling AddAi.
+    // Separate no-inlining helpers so heads that exclude desktop OCR/OpenCV packages (Android) never
+    // JIT-resolve PaddleOcrEngine, ReceiptDetector, OpenCvImageProcessor, or OpenCvCameraSource.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static Pine.Infrastructure.Ai.Vision.ReceiptDetector CreateOpenCvDetector()
-        => new Pine.Infrastructure.Ai.Vision.ReceiptDetector();
+    private static void AddDesktopPaddleOcr(IServiceCollection services)
+    {
+        services.TryAddSingleton<Pine.Core.Ai.IOcrEngine>(sp =>
+            new Pine.Infrastructure.Ai.Vision.PaddleOcrEngine(
+                sp.GetService<Microsoft.Extensions.Logging.ILogger<Pine.Infrastructure.Ai.Vision.PaddleOcrEngine>>()));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void AddDesktopOpenCvVision(IServiceCollection services)
+    {
+        services.TryAddSingleton<Pine.Infrastructure.Ai.Vision.IReceiptDetector>(_ => new Pine.Infrastructure.Ai.Vision.ReceiptDetector());
+        services.TryAddSingleton<IAIProvider, DefaultLocalAiProvider>();
+        services.TryAddSingleton<IImageProcessor, OpenCvImageProcessor>();
+        services.TryAddSingleton<ICameraSource, OpenCvCameraSource>();
+    }
 
     private static void AddAi(IServiceCollection services, PineInfrastructureOptions options)
     {
@@ -240,9 +253,7 @@ public static class PineInfrastructureServiceCollectionExtensions
             }
             else
             {
-                services.TryAddSingleton<Pine.Core.Ai.IOcrEngine>(sp =>
-                    new Pine.Infrastructure.Ai.Vision.PaddleOcrEngine(
-                        sp.GetService<Microsoft.Extensions.Logging.ILogger<Pine.Infrastructure.Ai.Vision.PaddleOcrEngine>>()));
+                AddDesktopPaddleOcr(services);
             }
 
             if (!options.UseOpenCvVision)
@@ -265,14 +276,7 @@ public static class PineInfrastructureServiceCollectionExtensions
                 return;
             }
 
-            services.TryAddSingleton<Pine.Infrastructure.Ai.Vision.IReceiptDetector>(_ => CreateOpenCvDetector());
-            services.TryAddSingleton<IAIProvider, DefaultLocalAiProvider>();
-            services.TryAddSingleton<IImageProcessor, OpenCvImageProcessor>();
-
-            // The live scanner's camera (TD-120). Beside the image processor for the same reason: its only
-            // consumer, LiveScannerViewModel, is refused by the view-model factory on a head without
-            // vision, so a head that cannot open a camera never has a screen asking for one.
-            services.TryAddSingleton<ICameraSource, OpenCvCameraSource>();
+            AddDesktopOpenCvVision(services);
             return;
         }
 
