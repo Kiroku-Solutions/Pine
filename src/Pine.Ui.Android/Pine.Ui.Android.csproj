@@ -36,12 +36,9 @@
 
   <!--
     ONNX OCR + YOLO + LayoutLMv3 MODELS AS APK ASSETS (docs/65 section 7). The files are linked here as named
-    AndroidAsset entries (named, not globbed: the TD-41 rule). Stored UNCOMPRESSED so the first-run copy to the
-    files directory (OcrModelInstaller) can compare sizes with AssetManager.OpenFd and skip the copy next time.
+    AndroidAsset entries (named, not globbed: the TD-41 rule). Kept compressed inside the APK to minimize
+    download and installed storage footprint; OcrModelInstaller tracks APK LastUpdateTime to extract once.
   -->
-  <PropertyGroup>
-    <AndroidStoreUncompressedFileExtensions>$(AndroidStoreUncompressedFileExtensions);.onnx;.json</AndroidStoreUncompressedFileExtensions>
-  </PropertyGroup>
   <ItemGroup>
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\det.onnx" Link="Assets\ocr\det.onnx" />
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\rec.onnx" Link="Assets\ocr\rec.onnx" />
