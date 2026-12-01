@@ -18,6 +18,10 @@ from pathlib import Path
 
 from common import DATA, PROCESSED, RESEARCH, bio, make_doc, sha256_bytes, write_doc
 
+# LICENCE FLAG: WildReceipt is research-only (no commercial licence). It must NOT be used to train or
+# tune shipped weights; internal, non-redistributed evaluation only. See scripts/README.md.
+TRAINING_ALLOWED = False
+
 NAME_MAP = {"Store_name_value": "MERCHANT", "Date_value": "DATE",
             "Total_value": "TOTAL", "Tax_value": "TAX"}
 DEFAULT_CLASSES = {1: "Store_name_value", 5: "Date_value", 17: "Tax_value", 23: "Total_value"}  # fallback only

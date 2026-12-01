@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from common import FIELDS, REPORTS, SPLITS_PATH, load_docs, norm_amount, norm_date, norm_text
@@ -96,6 +97,117 @@ def evaluate(docs: list[dict], preds: dict[str, dict], supported=SUPPORTED_DEFAU
     }
 
 
+# ---------------------------------------------------------------- extended metrics (Phase 0)
+# Prediction json may also carry:
+#   line_items: [{name, qty, unit_price, price, kind?, n_rows? | rows?}]
+#   tax_included (bool), subtotal/discount/tip/delivery/rounding (amounts), confidence: {FIELD: p in [0,1]}
+NAME_SIM = 0.80
+RECON_TOL = 0.02
+
+
+def _n_rows(it):
+    if it.get("n_rows") is not None:
+        return it["n_rows"]
+    return len(it["rows"]) if it.get("rows") else None
+
+
+def item_match(pred: dict, gt: dict) -> bool:
+    """TP criteria: price within 0.01, same kind, name similarity >= 0.80, qty equal when GT annotates it."""
+    a, b = norm_amount(pred.get("price")), norm_amount(gt.get("price"))
+    if a is None or b is None or abs(a - b) > 0.01 + 1e-9:
+        return False
+    if (pred.get("kind") or "product") != (gt.get("kind") or "product"):
+        return False
+    if SequenceMatcher(None, norm_text(pred.get("name")), norm_text(gt.get("name"))).ratio() < NAME_SIM:
+        return False
+    if gt.get("qty") not in (None, ""):
+        qa, qb = norm_amount(pred.get("qty")), norm_amount(gt.get("qty"))
+        if qa is None or qb is None or abs(qa - qb) > 1e-6:
+            return False
+    return True
+
+
+def max_matching(preds: list[dict], gts: list[dict]) -> list[tuple[int, int]]:
+    """Maximum bipartite matching on item_match (Kuhn); optimal count, deterministic."""
+    adj = [[j for j, g in enumerate(gts) if item_match(p, g)] for p in preds]
+    owner = {}
+
+    def try_(i, seen):
+        for j in adj[i]:
+            if j in seen:
+                continue
+            seen.add(j)
+            if j not in owner or try_(owner[j], seen):
+                owner[j] = i
+                return True
+        return False
+
+    for i in range(len(preds)):
+        try_(i, set())
+    return sorted((i, j) for j, i in owner.items())
+
+
+def evaluate_extended(docs: list[dict], preds: dict[str, dict]) -> dict:
+    li = {"tp": 0, "fp": 0, "fn": 0}
+    two = {"tp": 0, "fp": 0, "fn": 0}
+    recon_ok = recon_n = 0
+    brier, ece_bins = [], [[0, 0.0, 0.0] for _ in range(10)]  # per bin: n, sum conf, sum correct
+    n_li_docs = 0
+    for d in docs:
+        pred = preds.get(d["id"], {})
+        gts = d.get("line_items")
+        if gts is not None:
+            n_li_docs += 1
+            pit = pred.get("line_items") or []
+            pairs = max_matching(pit, gts)
+            li["tp"] += len(pairs)
+            li["fp"] += len(pit) - len(pairs)
+            li["fn"] += len(gts) - len(pairs)
+            g2 = {j for j, g in enumerate(gts) if (_n_rows(g) or 0) >= 2}
+            p2 = {i for i, p in enumerate(pit) if (_n_rows(p) or 0) >= 2}
+            tp2 = sum(1 for i, j in pairs if j in g2 and i in p2)
+            two["tp"] += tp2
+            two["fp"] += len(p2) - tp2
+            two["fn"] += len(g2) - tp2
+        # reconciliation: only docs whose GT has a total; missing prediction counts as failure
+        gt_total = norm_amount(d["ground_truth"].get("TOTAL"))
+        if gt_total is not None and (gts is not None or pred.get("line_items") is not None):
+            recon_n += 1
+            pt = norm_amount(pred.get("total"))
+            items = [norm_amount(i.get("price")) for i in pred.get("line_items") or []]
+            if pt is not None and items and None not in items and abs(pt - gt_total) <= 0.01 + 1e-9:
+                g = lambda k: norm_amount(pred.get(k)) or 0.0  # noqa: E731
+                tax = 0.0 if pred.get("tax_included") else g("tax")
+                resid = sum(items) + tax + g("tip") + g("delivery") + g("rounding") - g("discount") - pt
+                recon_ok += abs(resid) <= RECON_TOL + 1e-9
+        # calibration: confidence for each field the system emitted
+        conf = pred.get("confidence") or {}
+        for f in FIELDS:
+            pv = pred.get(PRED_KEY[f])
+            gt = d["ground_truth"].get(f)
+            if f in conf and pv not in (None, "") and gt not in (None, ""):
+                c = min(1.0, max(0.0, float(conf[f])))
+                y = 1.0 if match(f, pv, gt) else 0.0
+                brier.append((c - y) ** 2)
+                b = ece_bins[min(9, int(c * 10))]
+                b[0] += 1
+                b[1] += c
+                b[2] += y
+    _, _, li_f1 = _prf(**li)
+    _, _, two_f1 = _prf(**two)
+    n = len(brier)
+    ece = sum(b[0] * abs(b[1] - b[2]) / b[0] for b in ece_bins if b[0]) / n if n else None
+    r = lambda x: None if x is None else round(x, 4)  # noqa: E731
+    return {
+        "line_item_f1": {**li, "f1": r(li_f1) if n_li_docs else None, "docs": n_li_docs},
+        "two_row_grouping_f1": {**two, "f1": r(two_f1) if (two["tp"] + two["fn"] + two["fp"]) else None},
+        "accounting_reconciliation_rate": {"ok": recon_ok, "n": recon_n,
+                                           "rate": r(recon_ok / recon_n) if recon_n else None},
+        "brier_score": {"n": n, "value": r(sum(brier) / n) if n else None},
+        "ece_10bin": r(ece),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pred", required=True, help="directory with <id>.json predictions")
@@ -114,6 +226,8 @@ def main():
     missing = [d["id"] for d in docs if d["id"] not in preds]
     rep = {"split": args.split, "source": args.source, "docs_without_prediction_file": len(missing),
            **evaluate(docs, preds)}
+    if any(d.get("line_items") is not None for d in docs) or any("confidence" in p for p in preds.values()):
+        rep["extended"] = evaluate_extended(docs, preds)
     # also per-source breakdown when evaluating everything
     if args.source == "all":
         rep["by_source"] = {s: evaluate([d for d in docs if d["source"] == s], preds)

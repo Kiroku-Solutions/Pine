@@ -5,6 +5,12 @@ Mapping (only the fields CORD really has):
   sub_total.tax_price (and total.tax_price if present) -> TAX
 MERCHANT and DATE do NOT exist in CORD annotations: left null, words stay 'O'.
 Ground truth value comes from gt_parse (not re-assembled from words).
+
+Additive extensions (older consumers ignore them; words/labels/ground_truth are unchanged):
+  doc["line_items"] : [{name, qty, unit_price, price, n_rows, kind:"product"}]  from gt_parse["menu"]
+  doc["sub_total"]  : {subtotal, tax, discount, service, other_service, ...}    from gt_parse["sub_total"]
+  word["item_id"]   : index into line_items, on every word of a menu.* line (absent elsewhere)
+  n_rows            : number of visual rows the item's words span (2 = name and price on separate rows)
 """
 from __future__ import annotations
 
@@ -34,10 +40,69 @@ def _gt_value(gt_parse: dict, *paths):
     return None
 
 
+ITEM_KEYS = ("nm", "cnt", "unitprice", "price")
+SUB_TOTAL_MAP = {"subtotal_price": "subtotal", "tax_price": "tax", "discount_price": "discount",
+                 "service_price": "service", "othersvc_price": "other_service"}
+
+
+def _first(v):
+    if isinstance(v, list):
+        v = v[0] if v else None
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _as_list(v):
+    return v if isinstance(v, list) else ([v] if isinstance(v, dict) else [])
+
+
+def count_rows(boxes: list[list[int]]) -> int:
+    """Distinct visual rows spanned by boxes: y-centres further apart than 0.6 * median height."""
+    if not boxes:
+        return 0
+    hs = sorted(b[3] - b[1] for b in boxes)
+    thr = 0.6 * max(1, hs[len(hs) // 2])
+    cs = sorted((b[1] + b[3]) / 2 for b in boxes)
+    return 1 + sum(1 for a, b in zip(cs, cs[1:]) if b - a > thr)
+
+
+def extract_menu_and_subtotal(ground_truth: dict, words: list[dict], word_cats: list[tuple[int, str | None]]):
+    """Return (line_items, sub_total) and tag menu words with item_id (mutates words)."""
+    parse = ground_truth.get("gt_parse", {})
+    items = []
+    for m in _as_list(parse.get("menu")):
+        items.append({"name": _first(m.get("nm")), "qty": _first(m.get("cnt")),
+                      "unit_price": _first(m.get("unitprice")), "price": _first(m.get("price")),
+                      "kind": "product", "n_rows": None})
+    # walk the annotated lines: a repeated item key starts a new item
+    cur, seen, last_line = -1, set(), None
+    for w, (line_no, cat) in zip(words, word_cats):
+        if not cat or not cat.startswith("menu."):
+            continue
+        key = cat[5:]
+        if line_no != last_line:  # decide once per annotated line, not per word
+            last_line = line_no
+            if cur < 0 or (key in ITEM_KEYS and key in seen):
+                cur += 1
+                seen = set()
+            seen.add(key)
+        w["item_id"] = cur
+    for i, it in enumerate(items):
+        boxes = [w["box"] for w in words if w.get("item_id") == i]
+        it["n_rows"] = count_rows(boxes) or None
+    st = parse.get("sub_total")
+    sub_total = {}
+    if isinstance(st, dict):
+        for k, v in st.items():
+            v = _first(v)
+            if v is not None:
+                sub_total[SUB_TOTAL_MAP.get(k, k)] = v
+    return items, sub_total
+
+
 def convert_record(ground_truth: dict, doc_id: str, image_rel: str, width: int, height: int,
                    image_sha256: str | None = None) -> dict:
-    words = []
-    for line in ground_truth.get("valid_line", []):
+    words, word_cats = [], []
+    for line_no, line in enumerate(ground_truth.get("valid_line", [])):
         field = CATEGORY_MAP.get(line.get("category"))
         n_in_field = 0
         for w in line.get("words", []):
@@ -49,6 +114,7 @@ def convert_record(ground_truth: dict, doc_id: str, image_rel: str, width: int, 
                 label = bio(field, n_in_field)
                 n_in_field += 1
             words.append({"text": text, "box": quad_to_box(w["quad"]), "label": label})
+            word_cats.append((line_no, line.get("category")))
     parse = ground_truth.get("gt_parse", {})
     gt = {
         "TOTAL": _gt_value(parse, "total.total_price"),
@@ -56,7 +122,9 @@ def convert_record(ground_truth: dict, doc_id: str, image_rel: str, width: int, 
         "MERCHANT": None,
         "DATE": None,
     }
-    return make_doc(doc_id, "cord", image_rel, width, height, words, gt, image_sha256)
+    doc = make_doc(doc_id, "cord", image_rel, width, height, words, gt, image_sha256)
+    doc["line_items"], doc["sub_total"] = extract_menu_and_subtotal(ground_truth, words, word_cats)
+    return doc
 
 
 def main():
