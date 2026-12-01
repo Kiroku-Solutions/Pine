@@ -1096,8 +1096,8 @@ public partial class BuildHygieneTests
         var infrastructure = File.ReadAllText(
             Path.Combine(RepositoryRoot(), "src", "Pine.Infrastructure", "Pine.Infrastructure.csproj"));
 
-        infrastructure.Should().Contain("yolo-receipt-nano.onnx",
-            "the project that reads the model is the project that ships it");
+        infrastructure.Should().NotContain("yolo-receipt-nano.onnx",
+            "the AGPL YOLO model is no longer shipped by any project");
 
         foreach (var head in ShippedHeads)
         {
@@ -1129,6 +1129,19 @@ public partial class BuildHygieneTests
             project.Should().Contain("Pine.Infrastructure.csproj",
                 $"'{head}' reaches the model, and everything else, through the shared project");
         }
+    }
+
+    [Fact]
+    public void AndroidProject_ShipsNeitherLayoutLmNorYoloAssets()
+    {
+        var project = File.ReadAllText(
+            Path.Combine(RepositoryRoot(), "src", "Pine.Ui.Android", "Pine.Ui.Android.csproj"));
+        var document = XDocument.Parse(project);
+        document.DescendantNodes().OfType<XComment>().ToList().ForEach(c => c.Remove());
+        var markup = document.ToString();
+
+        markup.Should().NotContainEquivalentOf("layoutlm", "LayoutLMv3 is CC BY-NC-SA and must not ship");
+        markup.Should().NotContainEquivalentOf("yolo-receipt", "the Ultralytics YOLO model is AGPL and must not ship");
     }
 
     /// <summary>

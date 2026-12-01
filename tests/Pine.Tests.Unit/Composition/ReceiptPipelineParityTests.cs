@@ -93,12 +93,8 @@ public sealed class ReceiptPipelineParityTests
         var provider = ProviderOn(PineHeadProfile.Android, o => o.Ai.OcrBackend = OcrBackend.Paddle);
 
         Field<IOcrEngine>(provider, "_ocr").Should().BeOfType<OnnxOcrEngine>();
-        var detector = Field<IReceiptDetector>(provider, "_detector").Should().BeOfType<SkiaReceiptDetector>().Subject;
-
-        // The fallback order is YOLO, then the classical finder, then EXIF + downscale (FindQuadWithModel / Normalise). The first link
-        // must exist: the YOLO model ships in every head's output, and a null here means every scan silently skips it.
-        Field<YoloReceiptSegmenter?>(detector, "_yolo").Should().NotBeNull(
-            "yolo-receipt-nano.onnx is copied beside the head; without it the Android scan runs the classical finder only");
+        // The YOLO model (AGPL) is no longer shipped; the optional YOLO link is skipped and the classical finder runs.
+        Field<IReceiptDetector>(provider, "_detector").Should().BeOfType<SkiaReceiptDetector>();
     }
 
     private sealed class FakeVisual(bool fail) : IVisualFieldExtractor

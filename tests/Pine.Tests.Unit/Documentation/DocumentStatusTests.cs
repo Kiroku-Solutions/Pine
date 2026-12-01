@@ -351,7 +351,7 @@ public class DocumentStatusTests
     public void EveryRootMarkdownFileIsEitherCoveredByTheStatusRuleOrExplicitlyExempt()
     {
         string[] covered = ["README.md", "STATUS.md", "PRODUCT.md", "CHANGELOG.md"];
-        string[] exemptMetaFiles = ["CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "TRADEMARK.md", "GEMINI.md"];
+        string[] exemptMetaFiles = ["CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "TRADEMARK.md", "GEMINI.md", "THIRD-PARTY-NOTICES.md"];
 
         var rootFiles = Directory
             .GetFiles(RepositoryRoot(), "*.md", SearchOption.TopDirectoryOnly)

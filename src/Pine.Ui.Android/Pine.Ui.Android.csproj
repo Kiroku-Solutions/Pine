@@ -36,7 +36,7 @@
   </PropertyGroup>
 
   <!--
-    ONNX OCR + YOLO + LayoutLMv3 MODELS AS APK ASSETS (docs/65 section 7). The files are linked here as named
+    ONNX OCR MODELS AS APK ASSETS (docs/65 section 7). YOLO (AGPL) and LayoutLMv3 (CC BY-NC-SA) are deliberately NOT shipped. The files are linked here as named
     AndroidAsset entries (named, not globbed: the TD-41 rule). Kept compressed inside the APK to minimize
     download and installed storage footprint; OcrModelInstaller tracks APK LastUpdateTime to extract once.
   -->
@@ -44,15 +44,6 @@
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\det.onnx" Link="Assets\ocr\det.onnx" />
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\rec.onnx" Link="Assets\ocr\rec.onnx" />
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\dict_latin_v5.txt" Link="Assets\ocr\dict_latin_v5.txt" />
-    <!-- The receipt detector model, the same file Windows ships (docs/65 section 13): 13 MB, copied with the OCR models. -->
-    <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\yolo-receipt-nano.onnx" Link="Assets\yolo\yolo-receipt-nano.onnx" />
-    <!-- LayoutLMv3 INT8 receipt field extractor (122 MB + 3.4 MB tokenizer) when the checkpoint is present locally. -->
-    <AndroidAsset Include="..\..\research\checkpoints\layoutlmv3\model.onnx"
-                  Link="Assets\layoutlm\model.onnx"
-                  Condition="Exists('..\..\research\checkpoints\layoutlmv3\model.onnx')" />
-    <AndroidAsset Include="..\..\research\checkpoints\layoutlmv3\tokenizer.json"
-                  Link="Assets\layoutlm\tokenizer.json"
-                  Condition="Exists('..\..\research\checkpoints\layoutlmv3\tokenizer.json')" />
   </ItemGroup>
 
   <ItemGroup>

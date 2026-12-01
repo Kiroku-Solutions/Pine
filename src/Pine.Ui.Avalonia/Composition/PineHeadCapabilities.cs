@@ -150,8 +150,8 @@ public sealed class PineHeadCapabilities
         // one head whose Assets/Ai/*.onnx models are copied to the output". They are not: the
         // model is a <Content CopyToOutputDirectory="PreserveNewest"> item in
         // Pine.Infrastructure.csproj, every head ProjectReferences that project, and MSBuild
-        // therefore copies yolo-receipt-nano.onnx into EVERY head's output -- verified by listing
-        // the build outputs of three heads in iteration 31. The managed ONNX runtime is portable;
+        // therefore copied yolo-receipt-nano.onnx into EVERY head's output -- verified by listing
+        // the build outputs of three heads in iteration 31 (that AGPL model is no longer shipped). The managed ONNX runtime is portable;
         // it was never the thing that made vision Windows-only. Only the OpenCV and Paddle native
         // libraries are. Stating a true reason and a false one is worse than stating one reason,
         // because the false half is what a reader checks against and finds confirmed by a file

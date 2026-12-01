@@ -75,9 +75,6 @@
     <Content Include="Assets\Ai\ocr\dict_latin_v5.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Assets\Ai\yolo-receipt-nano.onnx">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
   </ItemGroup>
 
 </Project>

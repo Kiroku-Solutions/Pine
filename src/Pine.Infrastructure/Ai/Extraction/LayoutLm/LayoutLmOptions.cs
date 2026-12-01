@@ -6,6 +6,7 @@ namespace Pine.Infrastructure.Ai.Extraction.LayoutLm;
 /// </summary>
 /// <remarks>
 /// <para>
+/// RESEARCH/DEV ONLY: LayoutLMv3 is CC BY-NC-SA (non-commercial) and is never shipped or enabled by default.
 /// THE MODEL IS NOT SHIPPED WITH THE APPLICATION. It is about 128 MB (int8, embeddings quantised)
 /// and its licence is unresolved, so it is loaded from a configurable path and is OFF until a
 /// head or a user supplies one. With no model the scan pipeline is exactly the heuristic one.
