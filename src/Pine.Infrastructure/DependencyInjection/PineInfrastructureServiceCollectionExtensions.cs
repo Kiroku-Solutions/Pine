@@ -229,6 +229,18 @@ public static class PineInfrastructureServiceCollectionExtensions
         services.TryAddSingleton<IReceiptRegionReader>(sp =>
             new Pine.Infrastructure.Ai.Vision.SkiaReceiptRegionReader(sp.GetService<IOcrEngine>()));
 
+        // Optional learned extractor (LightGBM ONNX). Registered only when a model directory is configured, so with
+        // no models nothing new exists in the container and behaviour is unchanged.
+        if (options.LightGbm.IsConfigured)
+        {
+            var lightGbmOptions = options.LightGbm;
+            services.TryAddSingleton<INlpFieldExtractor>(sp =>
+                new Pine.Infrastructure.Ai.Extraction.LightGbmFieldExtractor(
+                    lightGbmOptions,
+                    new Pine.Infrastructure.Ai.Extraction.HeuristicFieldExtractor(),
+                    sp.GetService<Microsoft.Extensions.Logging.ILogger<Pine.Infrastructure.Ai.Extraction.LightGbmFieldExtractor>>()));
+        }
+
         if (options.IncludeReceiptVision)
         {
             if (options.LayoutLm.IsConfigured)

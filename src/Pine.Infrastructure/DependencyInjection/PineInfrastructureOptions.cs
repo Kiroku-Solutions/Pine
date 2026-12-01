@@ -59,6 +59,13 @@ public sealed class PineInfrastructureOptions
     public Ai.Extraction.LayoutLm.LayoutLmOptions LayoutLm { get; } = new();
 
     /// <summary>
+    /// Optional LightGBM field-extraction models (research/phase1). Off until
+    /// <see cref="Ai.Extraction.LightGbmOptions.ModelDirectory"/> is set; the models are not shipped with the application.
+    /// When on, an <see cref="Pine.Core.Ai.INlpFieldExtractor"/> is registered that falls back to the heuristic extractor.
+    /// </summary>
+    public Ai.Extraction.LightGbmOptions LightGbm { get; } = new();
+
+    /// <summary>
     /// Which OCR engine the receipt pipeline uses (docs/65). Only consulted when
     /// <see cref="IncludeReceiptVision"/> is true. Default <see cref="Pine.Core.Ai.OcrBackend.Paddle"/>.
     /// </summary>

@@ -1,0 +1,8 @@
+lightgbm==4.7.0
+onnxmltools==1.16.0
+onnxconverter-common==1.16.0
+onnx==1.23.2
+onnxruntime==1.32.0
+scikit-learn==1.9.1
+numpy==2.3.5
+pytest==9.2.0
