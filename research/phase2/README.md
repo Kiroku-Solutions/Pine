@@ -11,8 +11,11 @@ Design source: `research/docs/lightweight-kie-without-layoutlmv3.md` section 4.
 | `train_tokenizer.py` | BPE 8k (`tokenizers`) on synth + CORD/SROIE **train** text only |
 | `train.py` | training, early stopping, temperature scaling, eval with `eval_fields.py` |
 | `export_onnx.py` | ONNX opset 17, dynamic batch+seq, dynamic INT8, ORT-vs-torch parity, size report |
+| `pipeline.py` | the Colab steps as `stage_*` functions (fail-loud subprocess runner, heartbeat, per-step timing); also a CLI |
+| `gates.py` | PASS / FAIL / NOT MEASURED gate table from `metrics.json` + `onnx/export_report.json` |
 | `../colab/phase2_spatialgraphformer.ipynb` | Colab T4 notebook running all of this |
-| `../tests/test_phase2.py` | pytest (needs torch; skipped without it) |
+| `../tests/test_phase2.py`, `../tests/test_phase2_pipeline.py` | pytest (need torch; skipped without it). The second one runs the pipeline stages **and the notebook's own code cells** on CPU with a tiny model |
+| `../scripts/synth_receipts.py` | synthetic receipts v2 (see below); tests in `../tests/test_synth_vocab.py` |
 
 ## Model
 Per OCR word: BPE-8k mean of first 4 subwords (128d) + Char-CNN (k=2,3,4 over first 8 + last 8 chars, 64d) +
@@ -43,18 +46,41 @@ until labelled data for them exists** (the head and the label list are ready). D
 - Chars glued into one OCR box (`JABON13.1923`) are handled by a deterministic un-glue + O/I->0/1 repair in the decoder
   (`features.decode_doc`). The C# reconciler should do the same.
 
+## Synthetic data v2 (why it changed)
+Phase 1 (LightGBM) reached Line-Item F1 0.93 on synthetic but 0.55 on real CORD: the old generator had ~30 product words,
+so models learned the generator, not products. v2 composes products programmatically
+(`synth_receipts.lexicon(lang)`: ~120k canonical names per language from ~600-650 head nouns x modifiers x sizes x brands,
+11 categories: supermarket, pharmacy, home, menu, hardware, apparel, electronics, bakery, fuel/convenience, services,
+plus Ecuador/SRI, LatAm, Spain, US, UK, CA regional heads) and renders them like thermal printers do: UPPERCASE / Title /
+lower, accents kept or dropped, abbreviations (`QSO`, `CHOC.`, `INTEG.`), truncation, EAN / alnum SKU codes, names with
+digits and `%`. Row layouts vary per receipt: qty before/after the name or absent, unit-price column present/absent,
+weighed items (`0.350 KG x 2.50`), per-item discount lines, long names that wrap onto 2-3 rows, SRI 2-row items, and
+distractors (promo text, loyalty points, cashier, phone, barcode, "GRACIAS POR SU COMPRA"). `--hard` raises wrapping,
+weighed items, discounts, distractors and noise (+0.25).
+
+**Vocabulary hold-out:** `--vocab-split train|dev` partitions the head nouns (exactly 15%, seeded hash, `--split-seed`):
+train docs only print train heads, dev docs only dev heads, and since every printed name contains its head and heads /
+modifiers / brands are disjoint word sets, **train and dev product names are disjoint by construction** (tested over
+thousands of printed names). Synthetic dev therefore measures generalisation to unseen products
+(`test_synth_unseen`), unlike the old i%20 split. Limits: modifiers, sizes and brands are shared across splits, brands are
+synthetic syllable names, and ES/EN receipts of the same head share a split (cross-language words such as YOGURT).
+
 ## Steps (Colab, GPU T4)
-1. **Bundle on your PC** (from repo root; data/ is not in git):
-   ```
-   python -c "import zipfile,pathlib as p;z=zipfile.ZipFile('pine_phase2_bundle.zip','w',zipfile.ZIP_DEFLATED);r=p.Path('research')
-   [z.write(f,f.relative_to(r)) for d in ('phase2','scripts') for f in (r/d).rglob('*.py')]
-   [z.write(f,f.relative_to(r)) for d in ('cord','sroie') for f in (r/'data/processed'/d/'labels').glob('*.json')]
-   z.write(r/'splits.json','splits.json')"
-   ```
-   (optional: add `test_pine_real.json` + the real labelled docs). Upload to Drive `MyDrive/pine/`.
-2. Open `research/colab/phase2_spatialgraphformer.ipynb` in Colab, Runtime -> T4, run all cells in order.
-3. The notebook: synth 51k docs (3 noise levels) -> BPE 8k -> train `full4` (<=30 epochs, early stop patience 5) ->
-   temperature scaling (`calibration.json`) -> metrics (`metrics.json`) -> ONNX INT8 (`onnx/`) -> gate check -> Drive.
+1. Open `research/colab/phase2_spatialgraphformer.ipynb` in Colab (File > Open notebook > GitHub, repo
+   `Kiroku-Solutions/Pine`, branch `feature/lightweight-migration` - **the branch must be pushed**), Runtime -> T4 GPU,
+   **Run all**. No edits. It clones the repo into `/content/pine`, pip installs, downloads + converts CORD-v2 / SROIE
+   (`scripts/download_datasets.py`, `convert_cord.py`, `convert_sroie.py`; nothing from `data/` is needed from your PC),
+   and runs the stages in `pipeline.py`.
+2. Stages: synth train 60k docs (seeds 0/1/2: noise .2/.4/.5 + hard) + synth dev 3k docs (`--vocab-split dev`, unseen
+   products) -> BPE 8k (synth train + CORD/SROIE train text only) -> `train.py` `full4` (<=15 epochs, early stop 4,
+   AdamW, fp16, real train docs x3) -> temperature scaling -> `export_onnx.py` (INT8 + parity) -> zip -> gate table.
+3. Outputs: `/content/out/pine_spatialgraphformer_models.zip` (`model_int8.onnx`, `tokenizer.json`, `calibration.json`,
+   `metrics.json`, + `export_report.json`, `labels.json`), downloaded by the browser and copied to `MyDrive/pine/` when Drive
+   is mounted. Per-epoch checkpoint `/content/out/p2/last.pt` (mirrored to `MyDrive/pine/phase2_ckpt/`): re-running the
+   notebook resumes training.
+   Sets reported in `metrics.json`: `test_synth` (seen vocab), `test_synth_unseen`, `test_real` (CORD+SROIE), `test_cord`
+   (the only real source with item GT), `test_sroie`, optionally `test_pine_real`.
+   Failure behaviour: every step is `subprocess` + exit-code check (`pipeline.run`), a silent step prints a heartbeat each 60 s.
 4. CLI equivalent (any machine with torch): see the docstrings of `train_tokenizer.py`, `train.py`, `export_onnx.py`.
 5. Optional: freeze real hand-labelled receipts with `scripts/split_pine_real.py`, then add
    `--pine-real-dir <dir> --pine-real-manifest research/test_pine_real.json` to the `train.py` call to get the
@@ -62,8 +88,10 @@ until labelled data for them exists** (the head and the label list are ready). D
 6. **Android P95**: copy `onnx/model_int8.onnx` + `tokenizer.json` to the device, run it with onnxruntime-android on the
    target phone (N in 60/150/220), 50+ runs after warm-up, take P95. The notebook's CPU timing is NOT that number.
 
-Expected runtime on a T4: not measured (no GPU was available when this was written). Rough planning figure
-only: tens of minutes to ~1.5 h for `full4` on ~50k synth docs; use `--max-synth 10000 --epochs 10` for a first dry run.
+Expected runtime on a T4: **not measured** (no GPU was available). ESTIMATE only: setup+data 5-12 min, synth+features
+~5-10 min, training 15 epochs x ~2-4 min = 40-60 min, export 1-2 min. The notebook prints per-step times and the epoch ETA
+after the first 200 steps; reduce `N_TRAIN`/`EPOCHS` in its first cell if the first epoch is much slower than 4 min.
+Measured on CPU (tiny config, for orientation only): feature extraction ~1.3 ms/doc, synth generation ~1 ms/doc.
 
 ## Acceptance gates (docs/32-AI-Training.md section 8.3)
 | Gate | Threshold | Where it is measured |
@@ -71,13 +99,16 @@ only: tens of minutes to ~1.5 h for `full4` on ~50k synth docs; use `--max-synth
 | Size (INT8 model + tokenizer.json) | <= 15 MB (hard <= 20 MB) | `onnx/export_report.json` |
 | Android ARM64 latency | P95 <= 80 ms | device only (step 6) |
 | Field Macro-F1 (`macro_f1_4_fields`) | >= 0.90 on CORD+SROIE test **and** test_pine_real | `metrics.json` -> `test_real`, `test_pine_real` |
-| Line-Item F1 | >= 0.85 | `metrics.json` (synth test; real only where CORD items exist) |
-| 2-Row grouping F1 | >= 0.85 | `metrics.json` (synth EC/SRI 2-row items) |
+| Line-Item F1 | >= 0.85 | `metrics.json` -> `test_cord` (real items) **and** `test_synth_unseen` (unseen products) |
+| 2-Row grouping F1 | >= 0.85 | `metrics.json` -> `test_synth_unseen` (SRI 2-row + wrapped names; synth is the only 2-row GT) |
 | Calibration | report ECE / Brier before and after temperature scaling | `metrics.json` |
 
 Notes: CORD has no merchant/date and SROIE no tax, so `macro_f1_4_fields` follows `eval_fields.py` rules (fields without GT
 are excluded). Real-data Line-Item / 2-Row numbers depend on CORD's `line_items`; synth is the only source of 2-row GT.
 No quality number exists yet for the real corpora: the gates above are **unverified until you run Colab**.
+`gates.py` prints PASS / FAIL / **NOT MEASURED**; `test_pine_real` (unless a manifest is passed) and the Android P95 can
+never be concluded from the notebook. Oracle ceiling of the derived labels + decoder on synth v2 (no model, 400 docs,
+`decode_doc(derive_targets)`): Line-Item F1 0.995 default / 0.965 `--hard`, so 0.85 is reachable only by the model, not capped by the generator.
 
 ### Optional A/B (not implemented)
 Pruned `Multilingual-MiniLM-L6-H384` (MIT) + the same 2D bias and biaffine head (`docs/lightweight-kie-without-layoutlmv3.md`

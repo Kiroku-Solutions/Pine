@@ -75,7 +75,7 @@ def test_noise_produces_split_decimals_glue_and_confusions():
                 and a["row"] == b["row"])
     assert split > 20
     assert "T4X" in texts
-    assert any(re.fullmatch(r"[A-Z]{3,}\.\d{2,4}", t) for t in texts)  # glued, e.g. CEBO.30
+    assert any(re.fullmatch(r"[A-Z]{3,}\d{0,3}[.,]\d{2,4}", t) for t in texts)  # glued, e.g. CEBO.30 / ARROZ12.50
     assert any(re.search(r"[A-Z]0[A-Z]|[A-Z]1[A-Z]", t) for t in texts)  # O/0, I/1 confusion
     assert any((w["box"][3] - w["box"][1]) != 22 for w in words)  # rotation/skew changed boxes
     assert all(sr.reconciles(d) for d in docs)  # noise never touches the ground truth

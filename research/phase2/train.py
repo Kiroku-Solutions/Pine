@@ -2,11 +2,17 @@
 
 Data: processed label JSON schema of scripts/synth_receipts.py / convert_cord.py / convert_sroie.py.
   - synth  : --synth-dir (<dir>/labels or <dir>); deterministic split by doc index (i%20==0 dev, ==1 test).
+             With --synth-dev-dir (generated with `synth_receipts.py --vocab-split dev`, i.e. product names DISJOINT
+             from the train vocabulary) the dev slice of --synth-dir is trained on instead, and the dev dir is split
+             by doc index: even -> dev (early stopping/temperature), odd -> test_synth_unseen (reported only).
   - real   : --real-dirs (processed/cord processed/sroie), split by research/splits.json (train/val/test).
   - pine   : optional --pine-real-dir + --pine-real-manifest (test_pine_real.json) -> extra test report only.
 Never touches WildReceipt/XFUND/FUNSD. Training: AdamW, linear warmup + cosine decay, fp16 autocast on CUDA,
 early stopping on dev (mean of field Macro-F1 and Line-Item F1), best checkpoint, temperature scaling of the node
 logits on dev (calibration.json), final test report with eval_fields.py metrics.
+Resumable: every epoch writes <out>/last.pt (model+optimizer+scheduler+scaler+history) atomically; a rerun with the
+same --out resumes from it (--no-resume to disable). --mirror-dir copies last.pt/best.pt there each epoch (Drive).
+Progress is printed every --log-every steps (flushed), never silent for long.
 
   python train.py --synth-dir data/synth --real-dirs data/processed/cord data/processed/sroie \
       --tokenizer tokenizer.json --out runs/p2 --config full4 --epochs 30
@@ -17,6 +23,7 @@ import argparse
 import json
 import math
 import random
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -54,17 +61,24 @@ def synth_split(docs: list[dict]):
 
 
 def build_sets(a) -> dict[str, list[dict]]:
-    sets = {"train": [], "dev": [], "test_synth": [], "test_real": [], "test_pine_real": []}
+    sets = {"train": [], "dev": [], "test_synth": [], "test_synth_unseen": [], "test_real": [], "test_cord": [],
+            "test_sroie": [], "test_pine_real": []}
     if a.synth_dir:
         tr, dv, te = synth_split(load_dir(Path(a.synth_dir), a.max_synth))
         sets["train"] += tr
-        sets["dev"] += dv
         sets["test_synth"] += te
+        if a.synth_dev_dir:
+            sets["train"] += dv  # the unseen-vocabulary dir takes over the dev role
+            ud = load_dir(Path(a.synth_dev_dir), a.max_synth_dev)
+            sets["dev"] += ud[0::2]
+            sets["test_synth_unseen"] += ud[1::2]
+        else:
+            sets["dev"] += dv
     if a.real_dirs:
         splits = json.loads(Path(a.splits).read_text(encoding="utf-8"))["splits"]
         where = {i: s for s, ids in splits.items() for i in ids}
         for d in a.real_dirs:
-            for doc in load_dir(Path(d)):
+            for doc in load_dir(Path(d), a.max_real):
                 s = where.get(doc["id"])
                 if s == "train":
                     sets["train"] += [doc] * a.real_repeat
@@ -72,10 +86,27 @@ def build_sets(a) -> dict[str, list[dict]]:
                     sets["dev"].append(doc)
                 elif s == "test":
                     sets["test_real"].append(doc)
+                    if doc.get("source") in ("cord", "sroie"):
+                        sets["test_" + doc["source"]].append(doc)
     if a.pine_real_dir and a.pine_real_manifest:
         ids = {i["id"] for i in json.loads(Path(a.pine_real_manifest).read_text(encoding="utf-8"))["items"]}
         sets["test_pine_real"] = [d for d in load_dir(Path(a.pine_real_dir)) if d["id"] in ids]
     return sets
+
+
+def featurize(docs: list[dict], tok, name: str, every: int = 5000) -> list[dict]:
+    out, t0 = [], time.time()
+    for k, d in enumerate(docs, 1):
+        out.append(doc_features(d, tok))
+        if every and k % every == 0:
+            print(f"  features[{name}] {k}/{len(docs)} ({time.time() - t0:.0f}s)", flush=True)
+    return out
+
+
+def atomic_save(obj, path: Path):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
 
 
 # ---------------------------------------------------------------- inference / eval
@@ -180,8 +211,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--synth-dir")
     ap.add_argument("--max-synth", type=int, default=0, help="use only the first N synth docs (0 = all)")
+    ap.add_argument("--synth-dev-dir", help="synth docs generated with --vocab-split dev (unseen product names)")
+    ap.add_argument("--max-synth-dev", type=int, default=0)
     ap.add_argument("--real-dirs", nargs="*", default=[])
     ap.add_argument("--splits", default=str(HERE.parent / "splits.json"))
+    ap.add_argument("--max-real", type=int, default=0, help="use only the first N docs of each real dir (smoke tests)")
     ap.add_argument("--real-repeat", type=int, default=3, help="oversample real train docs xN")
     ap.add_argument("--pine-real-dir")
     ap.add_argument("--pine-real-manifest")
@@ -199,6 +233,9 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no-amp", action="store_true")
+    ap.add_argument("--log-every", type=int, default=100, help="print training progress every N steps")
+    ap.add_argument("--no-resume", action="store_true", help="ignore <out>/last.pt")
+    ap.add_argument("--mirror-dir", type=Path, help="copy last.pt/best.pt here after every epoch (e.g. Drive)")
     a = ap.parse_args()
 
     random.seed(a.seed)
@@ -218,8 +255,9 @@ def main():
 
     sets = build_sets(a)
     t0 = time.time()
-    feats = {k: [doc_features(d, tok) for d in v] for k, v in sets.items()}
-    print({k: len(v) for k, v in sets.items()}, f"features in {time.time() - t0:.1f}s")
+    print({k: len(v) for k, v in sets.items()}, flush=True)
+    feats = {k: featurize(v, tok, k) for k, v in sets.items()}
+    print("features done in", f"{time.time() - t0:.1f}s", flush=True)
     if not sets["train"] or not sets["dev"]:
         sys.exit("need train and dev docs")
 
@@ -235,12 +273,24 @@ def main():
     cw = torch.ones(len(NODE_LABELS), device=dev)
     cw[L2I["O"]] = a.o_weight
 
-    best, bad, hist = -1.0, 0, []
-    ck = a.out / "best.pt"
-    for ep in range(a.epochs):
+    best, bad, hist, start_ep = -1.0, 0, [], 0
+    ck, last = a.out / "best.pt", a.out / "last.pt"
+    if last.exists() and not a.no_resume:
+        st = torch.load(last, map_location=dev, weights_only=True)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        scaler.load_state_dict(st["scaler"])
+        best, bad, hist, start_ep = st["best"], st["bad"], st["hist"], st["epoch"]
+        print(f"RESUMED from {last} at epoch {start_ep}/{a.epochs} (best dev {best:.4f})", flush=True)
+    t_train = time.time()
+    for ep in range(start_ep, a.epochs):
+        if bad >= a.patience:
+            print("early-stop state restored; skipping remaining epochs", flush=True)
+            break
         model.train()
-        perm = np.random.permutation(len(feats["train"]))
-        tl, t1 = 0.0, time.time()
+        perm = np.random.RandomState(a.seed * 1000 + ep).permutation(len(feats["train"]))
+        tl, t1, nstep = 0.0, time.time(), 0
         for s in range(0, len(perm), a.batch_size):
             b = {k: v.to(dev) for k, v in collate([feats["train"][i] for i in perm[s:s + a.batch_size]]).items()}
             with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
@@ -256,19 +306,37 @@ def main():
             scaler.update()
             sched.step()
             tl += loss.item()
+            nstep += 1
+            if a.log_every and nstep % a.log_every == 0:
+                el = time.time() - t1
+                print(f"  ep {ep + 1} step {nstep}/{steps_per_epoch} loss {tl / nstep:.4f} "
+                      f"{el:.0f}s elapsed, epoch ETA {el / nstep * (steps_per_epoch - nstep):.0f}s", flush=True)
         h = headline(full_eval(model, sets["dev"], feats["dev"], dev))
         sc = dev_score(h)
         hist.append({"epoch": ep + 1, "train_loss": round(tl / steps_per_epoch, 4), "dev": h, "dev_score": round(sc, 4)})
+        hist[-1]["seconds"] = round(time.time() - t1, 1)
         print(f"ep {ep + 1}/{a.epochs} loss {tl / steps_per_epoch:.4f} dev_score {sc:.4f} "
-              f"macroF1 {h['macro_f1_4_fields']} LI-F1 {h['line_item_f1']} ({time.time() - t1:.0f}s)")
+              f"macroF1 {h['macro_f1_4_fields']} LI-F1 {h['line_item_f1']} ({time.time() - t1:.0f}s)", flush=True)
         if sc > best:
             best, bad = sc, 0
-            torch.save({"config": cfg.to_dict(), "state_dict": model.state_dict(), "epoch": ep + 1, "dev_score": sc}, ck)
+            atomic_save({"config": cfg.to_dict(), "state_dict": model.state_dict(), "epoch": ep + 1,
+                         "dev_score": sc}, ck)
         else:
             bad += 1
-            if bad >= a.patience:
-                print(f"early stop at epoch {ep + 1}")
-                break
+        atomic_save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                     "scaler": scaler.state_dict(), "best": best, "bad": bad, "hist": hist, "epoch": ep + 1}, last)
+        if a.mirror_dir:
+            try:
+                a.mirror_dir.mkdir(parents=True, exist_ok=True)
+                for f in (last, ck):
+                    if f.exists():
+                        shutil.copy2(f, a.mirror_dir / f.name)
+            except OSError as e:  # mirroring is best effort; the local checkpoint is the source of truth
+                print("WARNING: mirror failed:", e, flush=True)
+        print(f"checkpoint saved: {last} (epoch {ep + 1})", flush=True)
+        if bad >= a.patience:
+            print(f"early stop at epoch {ep + 1}", flush=True)
+            break
 
     state = torch.load(ck, map_location=dev, weights_only=True)
     model.load_state_dict(state["state_dict"])
@@ -279,14 +347,17 @@ def main():
     print("calibration:", {k: cal[k] for k in ("node_temperature", "dev_nll_before", "dev_nll_after")})
 
     report = {"config": cfg.to_dict(), "params": count_params(model), "size_estimate": estimate_int8_mb(model),
-              "best_epoch": state["epoch"], "history": hist, "calibration": cal, "test": {}}
-    for name in ("test_synth", "test_real", "test_pine_real"):
+              "best_epoch": state["epoch"], "history": hist,
+              "train_seconds_this_run": round(time.time() - t_train, 1),
+              "set_sizes": {k: len(v) for k, v in sets.items()}, "calibration": cal, "test": {}}
+    for name in ("test_synth", "test_synth_unseen", "test_real", "test_cord", "test_sroie", "test_pine_real"):
         if sets[name]:
             report["test"][name] = {"uncalibrated": headline(full_eval(model, sets[name], feats[name], dev, 1.0)),
                                     "calibrated": headline(full_eval(model, sets[name], feats[name], dev, cal["node_temperature"]))}
     (a.out / "metrics.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(json.dumps(report["test"], indent=1))
-    print("gates (see phase2/README.md): macroF1>=0.90 (test_real + test_pine_real), LI-F1>=0.85, 2-row F1>=0.85")
+    print("gates: run phase2/gates.py (macroF1>=0.90 test_real, LI-F1>=0.85 test_cord + test_synth_unseen, "
+          "2-row F1>=0.85)", flush=True)
 
 
 if __name__ == "__main__":

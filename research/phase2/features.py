@@ -159,6 +159,8 @@ def _item_role(w: dict, it: dict | None) -> str:
         return "ITEM_QTY"
     if qy and fix_digits(t) == qy and t.upper() in ("O", "I", "L"):
         return "ITEM_QTY"
+    if qy and t == qy and numlike(t):  # weighed items: '0.350' KG x 2.50
+        return "ITEM_QTY"
     m = _RE["glue"].match(t)
     if m and not numlike(t):
         n = m.group("n").lstrip(".,")
