@@ -573,6 +573,8 @@ _INV_W = {"EC": 3, "US": 3, "UK": 1.5, "CA": 1.5, "ES": 1.5, "MX": 1, "PE": 1, "
 def _pick_locale(rng: random.Random, layout: str = "receipt") -> str:
     if layout == "invoice":  # English-speaking and Ecuador (FACTURA) invoices are the target domain
         return rng.choices(LOCALE_KEYS, weights=[_INV_W[k] for k in LOCALE_KEYS])[0]
+    if layout == "pharmacy":  # mostly Spanish-speaking pharmacies (Ecuador first), some EN
+        return rng.choices(LOCALE_KEYS, weights=[_PH_W[k] for k in LOCALE_KEYS])[0]
     return rng.choices(LOCALE_KEYS, weights=[LOCALES[k]["w"] for k in LOCALE_KEYS])[0]
 
 
@@ -596,7 +598,7 @@ def _case(rng_style: str, w: str, is_size: bool) -> str:
     return w.lower() if is_size else w[:1].upper() + w[1:].lower()
 
 
-def _compose(rng, lang, region, split, ss, st, maxc, wrap, max_lines):
+def _compose(rng, lang, region, split, ss, st, maxc, wrap, max_lines, prefer=None):
     """One printed product: returns (lines[list[list[str]]], entry, ean|None, is_weighable).
     Retries until the PRINTED words satisfy the vocab split, falling back to the bare head."""
     pool = _pool(lang, region, split, ss)
@@ -604,6 +606,8 @@ def _compose(rng, lang, region, split, ss, st, maxc, wrap, max_lines):
     if not cats:
         pool = _pool(lang, region, "all", ss)
         cats = [c for c in pool if pool[c]]
+    if prefer:  # category bias (pharmacy layout): only the preferred categories that exist in this pool
+        cats = [c for c in cats if c in prefer] or cats
     wts = [_CATW[lang][c] for c in cats]
     regional = [e for c in cats for e in pool[c] if e["region"]]
     for _ in range(8):
@@ -756,8 +760,11 @@ def _name_cols(st) -> tuple[int, int, int]:
 
 
 def build_clean(rng: random.Random, code: str, hard: bool = False, vocab_split: str = "all",
-                split_seed: int = 0) -> dict:
-    """Clean receipt as rows of tokens + metadata. No noise."""
+                split_seed: int = 0, item_layout: str = "above") -> dict:
+    """Clean receipt as rows of tokens + metadata. No noise. item_layout='below' = the 'values-then-name' pharmacy
+    ticket (numbers row first, name row under it, wide page, column header, staggered totals): see build_pharmacy."""
+    if item_layout == "below":
+        return build_pharmacy(rng, code, hard, vocab_split, split_seed)
     loc = LOCALES[code]
     lang, lab, dp, udp, region = loc["lang"], L[loc["lang"]], loc["dp"], loc["udp"], loc["region"]
     st = _doc_style(rng, loc, hard)
@@ -946,10 +953,293 @@ def build_clean(rng: random.Random, code: str, hard: bool = False, vocab_split: 
                                 tax_included=loc["incl"], tip=str(tip), total=str(total)))
 
 
+# ---------------------------------------------------------------- pharmacy 'values-then-name' layout
+# Real Ecuadorian pharmacy ticket (wide page ~2300 px): column header CANT | PVP UNI | DSCTO | TOTAL spread over the page,
+# every item = a NUMBERS row (qty, unit price, discount column, line total; 4 decimals) and the NAME row BELOW it, then a totals
+# block whose right-aligned values sit 0.3-0.5 row higher/lower than their labels. Coordinates are page pixels (PW ~ 2300).
+PHARMACY_SHARE = 0.15  # share of the thermal-receipt docs (receipt + photographed receipt) of layouts='mixed'
+_PH_W = {"EC": 5, "PE": 1.5, "MX": 1.5, "ES": 1.5, "CO": 1, "CL": 1, "US": 0.7, "UK": 0.3, "CA": 0.3}
+_PH = {
+    "es": dict(hdr=[("CANT", "PVP UNI", "DSCTO", "TOTAL"), ("CANT", "P.UNIT", "DESC", "TOTAL"),
+                    ("CANT", "PRECIO", "DSCTO", "VALOR"), ("CANT", "PVP", "DTO", "TOTAL"), ("CANT", "P.V.P", "DSCTO", "V.TOTAL")],
+               sub=["SUBTOTAL:", "SUBTOTAL"], base=["TARIFA {r}%:", "SUBTOTAL {r}%:", "BASE {r}%:", "TARIFA {r}%"],
+               tax=["{r}% {t}", "{t} {r}%:", "{t} {r}%"], total=["TOTAL USD:", "TOTAL:", "TOTAL A PAGAR:", "TOTAL"],
+               cash=["EFECTIVO"], change=["VUELTO", "CAMBIO"], card=["TARJETA CREDITO", "TARJETA DEBITO", "TARJETA"],
+               lines=["DETALLE DOCUMENTO ELECTRONICO", "*** DOCUMENTO SIN VALOR TRIBUTARIO ***",
+                      "GRAN CONTRIBUYENTE RESOLUCION {n}", "OBLIGADO A LLEVAR CONTABILIDAD: NO"],
+               doc="DOC.:", cust="CI:", thanks="GRACIAS POR SU COMPRA", typ=["FARMACIA", "FARMACIAS", "DROGUERIA", "BOTICA"]),
+    "en": dict(hdr=[("QTY", "PRICE", "DISC", "TOTAL"), ("QTY", "UNIT PRICE", "DISC", "AMOUNT"), ("QTY", "EACH", "SAVINGS", "TOTAL")],
+               sub=["SUBTOTAL:", "SUBTOTAL"], base=["TAXABLE {r}%:", "SUBTOTAL {r}%:", "NET {r}%:"],
+               tax=["{r}% {t}", "{t} {r}%:"], total=["TOTAL:", "TOTAL DUE:", "TOTAL USD:"],
+               cash=["CASH"], change=["CHANGE"], card=["CREDIT CARD", "DEBIT CARD", "CARD"],
+               lines=["ITEMIZED RECEIPT", "*** NOT A TAX INVOICE ***", "CUSTOMER COPY"],
+               doc="TRANS:", cust="ID:", thanks="THANK YOU FOR SHOPPING", typ=["PHARMACY", "DRUGSTORE", "DRUG MART"]),
+}
+
+
+def build_pharmacy(rng: random.Random, code: str, hard: bool = False, vocab_split: str = "all",
+                   split_seed: int = 0) -> dict:
+    """Pharmacy ticket, item_layout='below'. Same contract as build_clean plus page geometry (ys, rhs, bh, page_w) and
+    `item_layout`/`total_row`. Item numbers carry explicit node roles (the DSCTO column is ITEM_DISCOUNT even when it is
+    0.0000, so it can never be mistaken for the item total); name-row words carry the item_id of their numbers row."""
+    loc = LOCALES[code]
+    lang, region = loc["lang"], loc["region"]
+    P = _PH[lang]
+    dec = "," if (code in ("ES", "CL", "CO") and rng.random() < 0.35) else "."
+    ploc = dict(loc, dec=dec, thou="", sym="")
+
+    def money(x):
+        return fmt(x, 4, ploc, thou=False)
+
+    PW = rng.choice([2000, 2300, 2300, 2500])
+    cw = PW * rng.uniform(0.0142, 0.0155)
+    bh = 1.9 * cw
+    XL = 0.05 * PW + rng.uniform(-0.006, 0.006) * PW
+    XR = 0.955 * PW + rng.uniform(-0.008, 0.008) * PW        # right edge of the item-total column
+    XV = min(0.975 * PW, XR + rng.uniform(0.0, 0.02) * PW)   # right edge of the totals value column
+    X_UNIT = 0.315 * PW + rng.uniform(-0.012, 0.012) * PW
+    X_DISC = 0.585 * PW + rng.uniform(-0.012, 0.012) * PW
+    left_cols = rng.random() < 0.7                           # unit / discount cells left- (else right-) aligned
+    EDGE_UNIT, EDGE_DISC = X_UNIT + 0.1 * PW, X_DISC + 0.1 * PW
+    jit = PW / 2300 * 5
+    rows: list[list[dict]] = []
+    ys: list[float] = []
+    rhs: list[float] = []
+    cur = [0.03 * PW]
+
+    def add(toks, rh=None, gap=0.0):
+        rh = max(rh or bh, bh)
+        cur[0] += gap * bh
+        ys.append(cur[0])
+        rhs.append(rh)
+        rows.append(toks)
+        cur[0] += rh * 0.95
+        return len(rows) - 1
+
+    def tk(text, x, label="O", item_id=None, role=None, cwm=1.0, hm=1.0, dy=0.0):
+        t = {"text": text, "x": x, "label": label, "item_id": item_id, "cw": cw * cwm, "h": bh * hm}
+        if role is not None:
+            t["role"] = role
+        elif label == "O" and item_id is None:
+            t["role"] = "O"
+        if dy:
+            t["dy"] = dy
+        return t
+
+    def width(text, cwm=1.0):
+        return len(text) * cw * cwm
+
+    def flow(text, x, label="O", item_id=None, role=None, cwm=1.0, hm=1.0):
+        out = []
+        for k, w in enumerate(text.split()):
+            lab = (("B-" if k == 0 else "I-") + "MERCHANT") if label == "MERCHANT" else label
+            out.append(tk(w, x, lab, item_id, role, cwm, hm))
+            x += (len(w) + 1) * cw * cwm
+        return out
+
+    def center(text, **kw):
+        return flow(text, max(0.02 * PW, (PW - width(text, kw.get("cwm", 1.0))) / 2), **kw)
+
+    st = _doc_style(rng, loc, hard)
+    st.update(case="upper", p_trunc=0, p_ean=0,
+              abbr=rng.choice([0.2, 0.4, 0.6]))
+    # ---- header block
+    if rng.random() < 0.3:
+        shop = rng.choice(SHOP_ES if lang == "es" else SHOP_EN)
+    else:
+        typ = rng.choice(P["typ"])
+        shop = f"{typ} {_pseudo_brand(rng)}" if rng.random() < 0.5 else f"{_pseudo_brand(rng)} {typ}"
+    suf = rng.choice(SUFFIX)
+    if rng.random() < 0.4:
+        shop = shop.title()
+    mwords = (shop + (" " + suf if suf else "")).split()
+    add(center(" ".join(mwords), label="MERCHANT", cwm=1.5, hm=1.5), rh=bh * 1.5, gap=rng.choice([0, 0.5, 2.0]))
+    city = rng.choice(_CITY[code]).split(",")[0].split(" ")[0].upper()
+    st_ = rng.choice(STREETS_ES if lang == "es" else STREETS_EN)
+    add(center(f"{shop.upper()} {city}"), gap=0.8)
+    add(flow(f"{st_} {rng.randint(1, 999)} TEL: {rng.randint(2, 9)}-{rng.randint(100, 999)}{rng.randint(1000, 9999)}", XL))
+    if loc["idl"]:
+        add(center(f"{suf or 'CIA. LTDA'} {loc['idl']} {_digits(rng, loc['digits'])}"))
+    for ln in rng.sample(P["lines"], rng.randint(1, len(P["lines"]))):
+        add(center(ln.format(n=rng.randint(100, 999))))
+    dprinted, diso = _date(rng, loc)
+    if lang == "es" and rng.random() < 0.6:
+        dprinted = diso.replace("-", "/")
+    docno = f"{rng.randint(1, 999):03d}-{rng.randint(100, 999):03d}-{_digits(rng, 9)}"
+    x = XL
+    toks = []
+    for w, lab in ((P["doc"], "O"), (docno, "O"), (city + ",", "O"), (dprinted, "B-DATE"),
+                   (f"{rng.randint(7, 21):02d}:{rng.randint(0, 59):02d}:{rng.randint(0, 59):02d}", "O")):
+        toks.append(tk(w, x, lab))
+        x += (len(w) + 1) * cw
+    add(toks)
+    add(flow(f"{P['cust']} {_digits(rng, 10)} " + rng.choice(["CONSUMIDOR FINAL", "MEDICINA PARA EL PAIS", "CLIENTE GENERAL"]), XL))
+    # ---- column header
+    has_dscto = rng.random() < 0.85
+    if rng.random() < 0.85:
+        h = rng.choice(P["hdr"])
+        toks = [tk(h[0], XL), tk(h[1], X_UNIT if left_cols else EDGE_UNIT - width(h[1]))]
+        if has_dscto:
+            toks.append(tk(h[2], X_DISC if left_cols else EDGE_DISC - width(h[2])))
+        toks.append(tk(h[3], XR - width(h[3])))
+        add(toks, gap=1.2)
+    # ---- items: numbers row first, then the name row
+    items: list[dict] = []
+    n_items = rng.randint(3, 12) if hard else rng.randint(2, 9)
+    p_disc = rng.choice([0, 0, 0.1]) if has_dscto else 0
+    packs = ["CAJ", "FCO", "BLT", "SOB", "TUB", "AMP", "UND"] if lang == "es" else ["BTL", "BX", "PK", "TUB"]
+    prices: list[Decimal] = []
+    for idx in range(n_items):
+        prefer = ("pharma",) if rng.random() < 0.8 else ("super", "home")
+        for _try in range(6):  # a bare number-like word ('10', '3L') would be read as a quantity by the text heuristics
+            lines, _ent, _ean, _wt = _compose(rng, lang, region, vocab_split, split_seed, st, 30, False, 1, prefer=prefer)
+            words = [w for ln in lines for w in ln]
+            if not any(re.fullmatch(r"[\d.,$-]*\d[\d.,$-]*[OoIl]?", w) or re.fullmatch(r"\d+[Ll]", w) for w in words):
+                break
+        if rng.random() < 0.6:
+            words.append(f"{rng.choice(packs)}*{rng.choice([1, 2, 3, 5, 6, 10, 12, 14, 15, 20, 24, 28, 30, 50, 60, 100, 102])}")
+        name = " ".join(words)
+        tail = re.search(r"(\d[\d.,]*)$", name)
+        tail = tail.group(1) if tail and len(tail.group(1)) >= 2 else None
+        qty = rng.choices([1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 24, 30], weights=[6, 6, 5, 4, 3, 3, 4, 5, 2, 2, 1, 1])[0]
+        for _ in range(30):  # a trailing pack number must not look like the tail of a printed amount
+            b = Decimal(rng.randint(8, 300) if rng.random() < 0.65 else rng.randint(300, 2500)) / 100
+            unit = quant(b if rng.random() < 0.5 else max(Decimal("0.01"), b + Decimal(rng.randint(-60, 60)) / 10000), 4)
+            price = quant(qty * unit, 4)
+            disc = Decimal(0)
+            if p_disc and rng.random() < p_disc:
+                disc = quant(price * Decimal(rng.randint(5, 30)) / 100, 4)
+                price -= disc
+            if not tail or not (money(unit).endswith(tail) or money(price).endswith(tail) or money(disc).endswith(tail)):
+                break
+        prices.append(price)
+        us, ds, ps = money(unit), money(disc), money(price)
+        toks = [tk(str(qty), XL + rng.uniform(-jit, jit), item_id=idx, role="ITEM_QTY"),
+                tk(us, X_UNIT + rng.uniform(-jit, jit) if left_cols else EDGE_UNIT - width(us), item_id=idx,
+                   role="ITEM_UNIT_PRICE")]
+        if has_dscto:
+            toks.append(tk(ds, X_DISC + rng.uniform(-jit, jit) if left_cols else EDGE_DISC - width(ds), item_id=idx,
+                           role="ITEM_DISCOUNT"))
+        toks.append(tk(ps, XR - width(ps) + rng.uniform(-jit, jit), item_id=idx, role="ITEM_TOTAL"))
+        r_num = add(toks)
+        r_name = add(flow(name, XL + rng.uniform(-jit, jit), item_id=idx))
+        items.append({"name": name, "qty": str(qty), "unit_price": us, "price": ps, "kind": "product",
+                      "rows": [r_num, r_name], "n_rows": 2, "price_num": str(price)})
+    # ---- totals (Decimal-exact)
+    subtotal = sum(prices, Decimal(0))
+    rate = rng.choice(loc["rates"])
+    if loc["incl"]:
+        base0, base15 = Decimal(0), subtotal
+        total, tax = subtotal, quant(subtotal * rate / (1 + rate), 4)
+    else:
+        taxed = [False] * len(prices) if rng.random() < 0.5 else [rng.random() < 0.4 for _ in prices]
+        base15 = sum((p for p, t in zip(prices, taxed) if t), Decimal(0))
+        base0 = subtotal - base15
+        tax = quant(base15 * rate, 4)
+        total = subtotal + tax
+    rpct = f"{(rate * 100).normalize():f}"
+    tname = loc["tax"] + (" INCL" if loc["incl"] and lang == "en" else "")
+    tot_s, tax_s = money(total), money(tax)
+    ents = [(rng.choice(P["sub"]), money(subtotal), dict(role="SUBTOTAL"))]
+    bl = rng.choice(P["base"])
+    if not loc["incl"]:
+        ents.append((bl.format(r="0"), money(base0), dict(role="TAX_BASE")))
+    ents.append((bl.format(r=rpct), money(base15), dict(role="TAX_BASE")))
+    ents.append((rng.choice(P["tax"]).format(r=rpct, t=tname), tax_s, dict(label="B-TAX")))
+    ents.append((rng.choice(P["total"]), tot_s, dict(label="B-TOTAL")))
+    given = total + quant(Decimal(rng.randint(0, 20)) * Decimal("0.5"), 4)
+    if rng.random() < 0.55:
+        ents.append((rng.choice(P["cash"]), money(given), dict(role="PAYMENT_CHANGE")))
+        ents.append((rng.choice(P["change"]), money(given - total), dict(role="PAYMENT_CHANGE")))
+    else:
+        ents.append((rng.choice(P["card"]), tot_s, dict(role="PAYMENT_CHANGE")))
+        if rng.random() < 0.4:
+            ents.append((rng.choice(P["change"]), money(Decimal(0)), dict(role="PAYMENT_CHANGE")))
+    stagger = rng.random() < 0.85
+    sign, frac = rng.choice([-1, 1]), rng.uniform(0.3, 0.5)
+    drift = sign * rng.uniform(0, 0.04) * bh
+    total_row = -1
+    for k, (lab, val, kw) in enumerate(ents):
+        dy = (sign * frac * bh + k * drift + rng.uniform(-0.05, 0.05) * bh) if stagger else rng.uniform(-0.05, 0.05) * bh
+        toks = flow(lab, XL)
+        toks.append(tk(val, XV - width(val), dy=dy, **kw))
+        r = add(toks, gap=1.2 if k == 0 else 0.0)
+        if kw.get("label") == "B-TOTAL":
+            total_row = r
+    if rng.random() < 0.4:
+        add(center(P["thanks"]), gap=0.6)
+    sub_total = {"subtotal": money(subtotal), "tax": tax_s}
+    return dict(code=code, rows=rows, items=items, sub_total=sub_total, merchant=" ".join(mwords), date=diso,
+                total=tot_s, tax=tax_s, ys=ys, rhs=rhs, bh=bh, page_w=PW, item_layout="below", total_row=total_row,
+                accounting=dict(subtotal=str(subtotal), discount="0", tax=str(tax), tax_included=loc["incl"], tip="0",
+                                total=str(total)))
+
+
+_DIGIT_CONF = {"0": "8", "8": "0", "1": "7", "7": "1"}
+_TYPO_SUB = {"R": "F", "O": "Q", "L": "I", "U": "V", "N": "H", "E": "F", "C": "G", "A": "4", "S": "5"}
+_DEC_AMT = re.compile(r"^\d+[.,]\d{2,4}$")
+
+
+def _pharm_noise(rng, words, doc, noise):
+    """OCR defects of the pharmacy ticket (only item_layout='below', only noise > 0): 0<->8 / 1<->7 digit misreads, a decimal
+    point read as a space ('5 2800'), header/label typos and glued label words, '*' lost / O-for-0 in pack notation, and the
+    page cut off below the TOTAL row (the payment lines are missing). Roles / labels stay the clean ones."""
+    out = []
+    for w in words:
+        t, role = w["text"], w.get("role")
+        value = (role in ("ITEM_UNIT_PRICE", "ITEM_TOTAL", "ITEM_DISCOUNT", "SUBTOTAL", "TAX_BASE", "PAYMENT_CHANGE")
+                 or w["label"] in ("B-TOTAL", "B-TAX"))
+        if value and _DEC_AMT.match(t):
+            p = (0.12 if role in ("ITEM_UNIT_PRICE", "ITEM_DISCOUNT") else 0.05) * noise
+            if rng.random() < p:
+                pos = [i for i, c in enumerate(t) if c in _DIGIT_CONF and (i > 0 or c != "0")]
+                easy = [i for i in pos if t[i] in "08"]
+                if pos:  # 0<->8 is the common slip, 1<->7 the occasional one
+                    i = rng.choice(easy if (easy and rng.random() < 0.75) else pos)
+                    t = t[:i] + _DIGIT_CONF[t[i]] + t[i + 1:]
+            if role in ("ITEM_UNIT_PRICE", "ITEM_TOTAL") and rng.random() < 0.04 * noise:
+                t = re.sub(r"[.,]", " ", t, count=1)
+        elif role == "O" and w.get("item_id") is None and w["label"] == "O":
+            core = t.rstrip(":")
+            if core.isalpha() and len(core) >= 4 and rng.random() < 0.10 * noise:
+                i = rng.randrange(1, len(core) - 1)
+                core = core[:i] + (_TYPO_SUB.get(core[i], "") if rng.random() < 0.4 else "") + core[i + 1:]
+                t = core + t[len(t.rstrip(":")):]
+            elif re.fullmatch(r"\d+%:?", t) and rng.random() < 0.04 * noise:
+                t = t.replace("5", "6", 1)
+        elif w.get("item_id") is not None and "role" not in w and w["label"] == "O":
+            n = t
+            if "*" in n and rng.random() < 0.25 * noise:
+                n = n.replace("*", "", 1)
+            if any(c in n for c in "60") and any(c.isalpha() for c in n) and rng.random() < 0.10 * noise:
+                n = n.replace("6", "B", 1) if "6" in n else n.replace("0", "O", 1)
+            if n != t:
+                t, w = n, {**w, "role": "ITEM_DESC"}  # corrupted pack words keep their name role (no text heuristics)
+        out.append({**w, "text": t} if t != w["text"] else w)
+    # glued label words ('TOTAL' + 'USD:' -> 'TOTALUSD:'): same row, both plain label words
+    glued = []
+    for w in out:
+        p = glued[-1] if glued else None
+        if (p and p["row"] == w["row"] and p.get("role") == "O" and w.get("role") == "O" and p["label"] == "O"
+                and w["label"] == "O" and p["text"].isalpha() and not any(c.isdigit() for c in w["text"])
+                and rng.random() < 0.08 * noise):
+            glued[-1] = {**p, "text": p["text"] + w["text"],
+                         "box": [p["box"][0], min(p["box"][1], w["box"][1]), w["box"][2], max(p["box"][3], w["box"][3])]}
+        else:
+            glued.append(w)
+    out = glued
+    tr = doc.get("total_row", -1)
+    last = max((w["row"] for w in out), default=0)
+    if tr >= 0 and last > tr and rng.random() < min(0.5, 0.6 * noise):
+        cut = rng.randint(tr, last - 1)
+        out = [w for w in out if w["row"] <= cut]
+    return out
+
+
 # ---------------------------------------------------------------- invoice / table layout family
 INVOICE_SHARE = 0.45   # default mix: 45% invoice / 45% thermal receipt / 10% 'photographed receipt' (receipt + forced OCR-style)
 HYBRID_SHARE = 0.10
-LAYOUT_MODES = ("receipt", "invoice", "mixed")
+LAYOUT_MODES = ("receipt", "invoice", "mixed", "pharmacy")
 
 INV = {
     "en": dict(
@@ -1419,11 +1709,16 @@ def apply_noise(rng: random.Random, doc: dict, noise: float, ocr: dict | None = 
                 w["item_id"] = t["item_id"]
             if "role" in t:
                 w["role"] = t["role"]
+            if t.get("dy"):  # vertically staggered cell (pharmacy totals values)
+                w["box"][1] += t["dy"]
+                w["box"][3] += t["dy"]
             words.append(w)
     if noise > 0:
         words = _chars(rng, words, noise)
         words = _glue(rng, words, doc, noise)
         words = _split(rng, words, noise, doc)
+        if doc.get("item_layout") == "below":
+            words = _pharm_noise(rng, words, doc, noise)
     if ocr:
         words = _ocr_style(rng, words, doc, ocr)
     if noise > 0 or ocr:
@@ -1520,8 +1815,8 @@ def _ocr_config(rng: random.Random, layout: str, mode: str, noise: float, hard: 
     only when noise > 0) | off | on (always, with dropout) | nodrop (always, recall 100%)."""
     if mode == "off" or (mode == "auto" and noise <= 0):
         return None
-    inv = layout == "invoice"
-    if mode == "auto" and rng.random() >= ((0.95 if hard else 0.85) if inv else (0.6 if hard else 0.45)):
+    inv = layout in ("invoice", "pharmacy")  # a photographed pharmacy ticket comes back as phrase boxes like an invoice
+    if mode == "auto" and rng.random() >= ((0.95 if hard else 0.85) if layout == "invoice" else (0.6 if hard else 0.45)):
         return None
     phrase = rng.choices([0.0, 0.6, 1.0], weights=[0.2, 0.25, 0.55] if inv else [0.5, 0.2, 0.3])[0]
     if mode in ("on", "nodrop"):
@@ -1680,18 +1975,29 @@ def _photo(rng, words, s, pw):
 
 
 # ---------------------------------------------------------------- public API
-def _layout_of(layouts: str, rng: random.Random, share: float) -> tuple[str, bool]:
+def _layout_of(layouts: str, rng: random.Random, share: float, pharmacy_share: float = PHARMACY_SHARE,
+               seed: int = 0, i: int = 0) -> tuple[str, bool]:
     """(layout, force_ocr). mixed: `share` invoices, HYBRID_SHARE thermal receipts rendered OCR-style on purpose
-    (phrase boxes + dropout + photo geometry), the rest plain thermal receipts."""
+    (phrase boxes + dropout + photo geometry), the rest plain thermal receipts; `pharmacy_share` of the thermal docs
+    (either kind) become the 'values-then-name' pharmacy layout. That draw uses its own generator keyed by (seed, i), so
+    every non-pharmacy document of the mix is exactly what it was before the variant existed."""
     if layouts == "mixed":
         r = rng.random()
-        return ("invoice", False) if r < share else ("receipt", True) if r < share + HYBRID_SHARE else ("receipt", False)
+        if r < share:
+            return "invoice", False
+        if random.Random(seed * 7_919_003 + i * 31 + 17).random() < pharmacy_share:
+            return "pharmacy", r < share + HYBRID_SHARE
+        return "receipt", r < share + HYBRID_SHARE
+    if layouts == "pharmacy":
+        return "pharmacy", False
     return layouts, False
 
 
 def generate(i: int, seed: int = 0, noise: float = 0.3, hard: bool = False, vocab_split: str = "all",
-             split_seed: int = 0, layouts: str = "mixed", ocr: str = "auto", invoice_share: float = INVOICE_SHARE) -> dict:
-    """One document. layouts: receipt | invoice | mixed (invoice_share invoices + HYBRID_SHARE photographed receipts, rest thermal receipts).
+             split_seed: int = 0, layouts: str = "mixed", ocr: str = "auto", invoice_share: float = INVOICE_SHARE,
+             pharmacy_share: float = PHARMACY_SHARE) -> dict:
+    """One document. layouts: receipt | invoice | pharmacy | mixed (invoice_share invoices + HYBRID_SHARE photographed receipts,
+    rest thermal receipts; pharmacy_share of the thermal ones are the pharmacy 'values-then-name' layout: doc['item_layout']=='below').
     ocr: auto (OCR-style with some probability when noise > 0) | off | on | nodrop (see `_ocr_config`).
     layouts='receipt', ocr='off' reproduces the pre-invoice generator output bit for bit (plus the layout/ocr keys)."""
     if vocab_split not in ("all", "train", "dev"):
@@ -1701,9 +2007,14 @@ def generate(i: int, seed: int = 0, noise: float = 0.3, hard: bool = False, voca
     if ocr not in OCR_MODES:
         raise ValueError(f"ocr must be one of {OCR_MODES}, got {ocr!r}")
     rng = random.Random(seed * 1_000_003 + i)
-    layout, force_ocr = _layout_of(layouts, rng, invoice_share)
+    layout, force_ocr = _layout_of(layouts, rng, invoice_share, pharmacy_share, seed, i)
     code = _pick_locale(rng, layout)
-    d = (build_invoice if layout == "invoice" else build_clean)(rng, code, hard, vocab_split, split_seed)
+    if layout == "invoice":
+        d = build_invoice(rng, code, hard, vocab_split, split_seed)
+    elif layout == "pharmacy":
+        d = build_clean(rng, code, hard, vocab_split, split_seed, item_layout="below")
+    else:
+        d = build_clean(rng, code, hard, vocab_split, split_seed)
     if hard:
         noise = min(1.0, noise + 0.25)
     cfg = _ocr_config(rng, layout, "on" if (force_ocr and ocr == "auto" and noise > 0) else ocr, noise, hard)
@@ -1713,15 +2024,18 @@ def generate(i: int, seed: int = 0, noise: float = 0.3, hard: bool = False, voca
     info = {"on": False, "ocr_recall_ceiling": 1.0}
     if cfg:
         info = {"on": True, **cfg["info"]}
-    return {
+    out = {
         "id": f"synth_{seed}_{i:06d}", "source": "synth", "locale": code, "lang": LOCALES[code]["lang"],
         "image": None, "image_sha256": None,
-        "width": max(d.get("page_w", W), max(w["box"][2] for w in words) + 5) if layout == "invoice" else W,
+        "width": max(d.get("page_w", W), max(w["box"][2] for w in words) + 5) if layout in ("invoice", "pharmacy") else W,
         "height": max(ys) + 20, "noise": noise,
         "words": words, "ground_truth": gt, "fields_available": [k for k, v in gt.items() if v],
         "line_items": d["items"], "sub_total": d["sub_total"], "accounting": d["accounting"],
-        "layout": layout, "ocr": info,
+        "layout": "receipt" if layout == "pharmacy" else layout, "ocr": info,
     }
+    if layout == "pharmacy":  # thermal receipt whose items read numbers-row-then-name-row (only these docs carry the key)
+        out["item_layout"] = "below"
+    return out
 
 
 def ocr_recall_ceiling(docs: list[dict]) -> float | None:
@@ -1757,6 +2071,8 @@ def main():
                     help="receipt | invoice | mixed (default; --invoice-share of the docs are invoices); a comma list "
                          "containing both receipt and invoice (e.g. receipt,invoice) means mixed")
     ap.add_argument("--invoice-share", type=float, default=INVOICE_SHARE, help="share of invoice docs when mixed")
+    ap.add_argument("--pharmacy-share", type=float, default=PHARMACY_SHARE,
+                    help="share of the thermal-receipt docs that use the pharmacy 'values-then-name' layout when mixed")
     ap.add_argument("--ocr", choices=OCR_MODES, default="auto",
                     help="OCR-style output (phrase boxes, dropout, truncation, photo geometry): auto = probabilistic "
                          "when noise > 0, off = classic token-level output, on = always, nodrop = always but no dropout")
@@ -1769,7 +2085,8 @@ def main():
     out = Path(a.out) / "labels"
     out.mkdir(parents=True, exist_ok=True)
     for i in range(a.n):
-        d = generate(i, a.seed, a.noise, a.hard, a.vocab_split, a.split_seed, layouts, a.ocr, a.invoice_share)
+        d = generate(i, a.seed, a.noise, a.hard, a.vocab_split, a.split_seed, layouts, a.ocr, a.invoice_share,
+                     a.pharmacy_share)
         (out / f"{d['id']}.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         if a.progress_every and (i + 1) % a.progress_every == 0:
             print(f"synth: {i + 1}/{a.n}", flush=True)
