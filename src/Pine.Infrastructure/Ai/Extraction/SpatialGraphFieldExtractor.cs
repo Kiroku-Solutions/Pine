@@ -85,7 +85,7 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
             var result = Overlay(heuristic, ocrWords, model);
             ScanDiagnostics.Report(
                 $"spatial ok words={ocrWords.Count} items_ml={(result.LineItems?.Count ?? 0)} items_heuristic={(heuristic.LineItems?.Count ?? 0)} "
-                + $"total_ml={result.TotalAmount} total_heuristic={heuristic.TotalAmount}");
+                + $"total_found={result.TotalAmount is not null}");
             return result;
         }
         catch (Exception ex)
@@ -110,11 +110,15 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
         var prediction = model.Predict(model.Run(input));
         var decoded = SpatialGraphDecoder.Decode(input, prediction.NodePred, prediction.NodeConfidence, prediction.LinkPred);
 
-        // TEMPORARY on-device diagnosis: every word with its predicted role, in chunks that fit one logcat entry.
-        var dump = string.Join(" ; ", input.Texts.Select((t, i) => $"{t}|{SpatialGraphDecoder.Labels[prediction.NodePred[i]]}"));
-        for (var at = 0; at < dump.Length; at += 800)
-            ScanDiagnostics.Report("spatial words " + new string(dump.AsSpan(at, Math.Min(800, dump.Length - at))));
-        ScanDiagnostics.Report($"spatial decoded items={decoded.Items.Count} total={decoded.Total} merchant={decoded.Merchant}");
+        if (ScanDiagnostics.VerboseContent)
+        {
+            // Developer-only (off by default): every word with its predicted role, in chunks that fit one logcat entry.
+            var dump = string.Join(" ; ", input.Texts.Select((t, i) => $"{t}|{SpatialGraphDecoder.Labels[prediction.NodePred[i]]}"));
+            for (var at = 0; at < dump.Length; at += 800)
+                ScanDiagnostics.Report("spatial words " + new string(dump.AsSpan(at, Math.Min(800, dump.Length - at))));
+        }
+
+        ScanDiagnostics.Report($"spatial decoded items={decoded.Items.Count}");
 
         var lineTexts = input.Texts.Select((t, i) => (Text: t, Row: input.Rows[i]))
             .GroupBy(x => x.Row).Select(g => string.Join(' ', g.Select(x => x.Text))).ToList();

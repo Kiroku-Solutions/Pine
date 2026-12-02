@@ -12,6 +12,12 @@ public static class ScanDiagnostics
     /// <summary>Raised after each scan with a line such as <c>scan prep_ms=120 ocr_ms=4000 lines=31 ...</c>.</summary>
     public static event Action<string>? Reported;
 
+    /// <summary>
+    /// Developer-only: when true the extractors also report receipt CONTENT (every OCR word with its predicted role, merchant and totals).
+    /// Off by default and never set by a shipped head; receipt text is personal data and must not reach logcat.
+    /// </summary>
+    public static bool VerboseContent { get; set; }
+
     internal static void Report(string line)
     {
         try
