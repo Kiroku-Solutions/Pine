@@ -1118,6 +1118,7 @@ public partial class BuildHygieneTests
                     '\n',
                     checkedProject.Split('\n').Where(line =>
                         !line.Contains("<AndroidAsset Include=\"..\\Pine.Infrastructure\\Assets\\Ai\\ocr\\", StringComparison.Ordinal)
+                        && !line.Contains("<AndroidAsset Include=\"..\\..\\research\\checkpoints\\pine_spatialgraphformer\\", StringComparison.Ordinal)
                         && !line.Contains("AndroidStoreUncompressedFileExtensions", StringComparison.Ordinal)));
             }
 

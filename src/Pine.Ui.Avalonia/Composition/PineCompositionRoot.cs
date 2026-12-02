@@ -122,6 +122,7 @@ public static class PineCompositionRoot
             // An OCR-only head (Android) has no Paddle native library, so the setting cannot select it there.
             infrastructure.OcrBackend = capabilities.HasReceiptVision ? options.Ai.OcrBackend : Pine.Core.Ai.OcrBackend.Onnx;
             infrastructure.OcrModelDirectory = options.Ai.OcrModelDirectory;
+            infrastructure.SpatialGraph.ModelDirectory = options.Ai.SpatialGraphModelDirectory;
 
             // The log directory is now a fact about Pine's data directory rather than a second,
             // independently computed answer to the same question. PineLoggingOptions STAYS a plain

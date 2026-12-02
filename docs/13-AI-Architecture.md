@@ -184,6 +184,9 @@ recogniser constants in `OnnxOcrEngine`, `DbPostProcessor` and `SkiaImagePreproc
 
 ### 7.2 Optional layout model (LayoutLMv3 field extraction)
 
+> **Production extractor: Pine-SpatialGraphFormer, not LayoutLMv3.** The extractor Pine ships and runs is Pine-SpatialGraphFormer, a clean-room 2D-aware token transformer (BPE + character CNN + morphology + box geometry, a node head over 17 roles and a biaffine item-link head) trained from scratch on our own data: CORD and SROIE (CC BY) plus synthetic receipts, with no LayoutLM weights, code or distillation. Its INT8 ONNX (about 5 MB) runs on CPU behind `INlpFieldExtractor` (`SpatialGraphFieldExtractor`, `Ai/Extraction/SpatialGraph/`) and falls back to the heuristic extractor when its files are absent or fail. It replaces LayoutLMv3 as the production path; the LayoutLMv3 description below is kept for the optional research-only overlay.
+
+
 `LayoutLmFieldExtractor` (Pine.Infrastructure, `Ai/Extraction/LayoutLm/`) runs a LayoutLMv3
 token-classification model through ONNX Runtime, offline, and reads Merchant, Date, Total and Tax
 from the OCR lines **and** the page image. `INlpFieldExtractor` takes no image, so the model has its

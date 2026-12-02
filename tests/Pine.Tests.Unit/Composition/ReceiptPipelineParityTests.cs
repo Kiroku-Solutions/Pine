@@ -57,7 +57,8 @@ public sealed class ReceiptPipelineParityTests
     {
         var provider = ProviderOn(head);
 
-        Field<object>(provider, "_extractor").Should().BeOfType<HeuristicFieldExtractor>();
+        // The heuristic, or the SpatialGraph extractor (which wraps it) when its model files ship beside the build.
+        Field<object>(provider, "_extractor").Should().Match(e => e is HeuristicFieldExtractor || e is SpatialGraphFieldExtractor);
 
         var guard = Field<VisualExtractionGuard>(provider, "_visualGuard");
         var extractor = Field<IVisualFieldExtractor?>(guard, "_extractor");

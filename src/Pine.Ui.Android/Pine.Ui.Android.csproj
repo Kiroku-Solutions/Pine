@@ -46,6 +46,13 @@
     <AndroidAsset Include="..\Pine.Infrastructure\Assets\Ai\ocr\dict_latin_v5.txt" Link="Assets\ocr\dict_latin_v5.txt" />
   </ItemGroup>
 
+  <!-- Optional Pine-SpatialGraphFormer model: shipped only when the three files are present (see Pine.Infrastructure.csproj). SpatialGraph installer extracts them. -->
+  <ItemGroup>
+    <AndroidAsset Include="..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\spatialgraph\model_int8.onnx" />
+    <AndroidAsset Include="..\..\research\checkpoints\pine_spatialgraphformer\tokenizer.json" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\spatialgraph\tokenizer.json" />
+    <AndroidAsset Include="..\..\research\checkpoints\pine_spatialgraphformer\calibration.json" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\spatialgraph\calibration.json" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" />
     <PackageReference Include="Xamarin.AndroidX.Core.SplashScreen" />

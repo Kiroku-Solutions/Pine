@@ -355,6 +355,13 @@ public sealed class PineAiOptions
     /// </summary>
     public string? OcrModelDirectory { get; set; }
 
+    /// <summary>
+    /// Directory holding the Pine-SpatialGraphFormer receipt-extraction model (<c>model_int8.onnx</c>, <c>tokenizer.json</c>,
+    /// <c>calibration.json</c>). <see langword="null"/> means <c>Assets/Ai/spatialgraph</c> beside the application. When the
+    /// model is not there the heuristic extractor runs, so this never needs to be set on a build that does not ship it.
+    /// </summary>
+    public string? SpatialGraphModelDirectory { get; set; }
+
     /// <summary>Checks this section.</summary>
     /// <returns>One sentence per problem; empty when usable.</returns>
     public IReadOnlyList<string> Validate()

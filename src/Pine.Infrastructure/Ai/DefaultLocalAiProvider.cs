@@ -21,7 +21,7 @@ public sealed class DefaultLocalAiProvider : IAIProvider, IDisposable
     private readonly bool _ownsDetector;
     private readonly IOcrEngine _ocr;
     private readonly bool _ownsOcr;
-    private readonly HeuristicFieldExtractor _extractor;
+    private readonly INlpFieldExtractor _extractor;
     private readonly IMlNetCategorizer _categorizer;
     private readonly VisualExtractionGuard _visualGuard;
     private readonly IReceiptFieldLearner? _receiptLearner;
@@ -67,13 +67,19 @@ public sealed class DefaultLocalAiProvider : IAIProvider, IDisposable
     /// OWNS it. When it is <see langword="null"/> (hand-constructed callers, older tests) the provider falls
     /// back to the Paddle engine it always used, and then disposes it itself.
     /// </param>
+    /// <param name="receiptLearner">The optional per-vault layout learner applied after extraction.</param>
+    /// <param name="fieldExtractor">
+    /// The registered field extractor (Pine-SpatialGraphFormer or LightGBM when a model is present; both fall back to the
+    /// heuristic themselves). When <see langword="null"/> the heuristic extractor runs, as before.
+    /// </param>
     public DefaultLocalAiProvider(
         IMlNetCategorizer categorizer,
         ILoggerFactory? loggerFactory = null,
         IVisualFieldExtractor? visualExtractor = null,
         IOcrEngine? ocrEngine = null,
         IReceiptDetector? detector = null,
-        IReceiptFieldLearner? receiptLearner = null)
+        IReceiptFieldLearner? receiptLearner = null,
+        INlpFieldExtractor? fieldExtractor = null)
     {
         ArgumentNullException.ThrowIfNull(categorizer);
 
@@ -84,7 +90,7 @@ public sealed class DefaultLocalAiProvider : IAIProvider, IDisposable
         // No logger and no LoadModel call any more (TD-36): the extractor's only log record was a
         // failure to load an ONNX model that was never used for inference, and whose file has never
         // existed in this repository. Extraction was always heuristic.
-        _extractor = new HeuristicFieldExtractor();
+        _extractor = fieldExtractor ?? new HeuristicFieldExtractor();
         _categorizer = categorizer;
         _visualGuard = new VisualExtractionGuard(visualExtractor, loggerFactory?.CreateLogger<DefaultLocalAiProvider>());
         _receiptLearner = receiptLearner;

@@ -77,4 +77,16 @@
     </Content>
   </ItemGroup>
 
+  <!--
+    OPTIONAL Pine-SpatialGraphFormer receipt-extraction model (own model, clean-room; research/phase2). It is NOT committed:
+    copy model_int8.onnx, tokenizer.json and calibration.json from the training run's output into
+    research/checkpoints/pine_spatialgraphformer/ and rebuild. Present files are copied to Assets/Ai/spatialgraph beside the
+    application; absent files ship nothing and the scan falls back to the heuristic extractor.
+  -->
+  <ItemGroup>
+    <Content Include="..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\Ai\spatialgraph\model_int8.onnx" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\research\checkpoints\pine_spatialgraphformer\tokenizer.json" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\Ai\spatialgraph\tokenizer.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\research\checkpoints\pine_spatialgraphformer\calibration.json" Condition="Exists('..\..\research\checkpoints\pine_spatialgraphformer\model_int8.onnx')" Link="Assets\Ai\spatialgraph\calibration.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

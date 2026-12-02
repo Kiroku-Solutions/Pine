@@ -498,3 +498,6 @@ $RECYCLE.BIN/
 .kiroku-ai/
 GEMINI.md
 # <<< kiroku-ai managed <<<
+
+# Pine-SpatialGraphFormer bundle (own model, not committed): copy model_int8.onnx, tokenizer.json, calibration.json here
+research/checkpoints/pine_spatialgraphformer/

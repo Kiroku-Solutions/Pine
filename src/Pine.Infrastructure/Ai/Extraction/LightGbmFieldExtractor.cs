@@ -291,34 +291,8 @@ public sealed partial class LightGbmFieldExtractor : INlpFieldExtractor, IDispos
         var guarded = MlExtractionGuard.Apply(ml, heuristic, words);
         if (guarded.TotalAmount != ml.TotalAmount)
             guarded = guarded with { Confidence = guarded.Confidence with { Total = heuristic.Confidence.Total } };
-        return Reconcile(guarded, heuristic);
+        return MlResultReconciler.Reconcile(guarded, heuristic);
     }
-
-    /// <summary>Keeps the reading whose lines close the books against the (guarded) total; the model's own when both do.</summary>
-    private static ReceiptExtractionResult Reconcile(ReceiptExtractionResult guarded, ReceiptExtractionResult heuristic)
-    {
-        var total = guarded.TotalAmount ?? 0m;
-        var own = new ReceiptAccountingCandidate(guarded.LineItems ?? [], total, guarded.TaxAmount);
-        var theirs = new ReceiptAccountingCandidate(heuristic.LineItems ?? [], total, guarded.TaxAmount);
-        switch (ReceiptAccountingReconciler.Pick([own, theirs]))
-        {
-            case 0:
-                return WithTaxIncluded(guarded, ReceiptAccountingReconciler.Evaluate(own));
-            case 1:
-                return WithTaxIncluded(
-                    guarded with
-                    {
-                        LineItems = heuristic.LineItems,
-                        Confidence = guarded.Confidence with { LineItems = heuristic.Confidence.LineItems },
-                    },
-                    ReceiptAccountingReconciler.Evaluate(theirs));
-            default:
-                return guarded;
-        }
-    }
-
-    private static ReceiptExtractionResult WithTaxIncluded(ReceiptExtractionResult result, ReceiptReconciliation r) =>
-        result.TaxAmount is > 0m ? result with { TaxIncluded = r.TaxIncluded } : result;
 
     /// <inheritdoc />
     public void Dispose()

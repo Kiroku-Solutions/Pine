@@ -18,11 +18,13 @@ namespace Pine.Ui.Android
             // Build the container (TD-29). The Android row is OcrOnly (docs/65 phase C): the managed ONNX OCR engine
             // (det/rec/dict) with the Skia receipt detector; no YOLO or LayoutLMv3 model is shipped (licences).
             var ocrModels = OcrModelInstaller.Install(this);
+            var spatialGraphModels = OcrModelInstaller.InstallSpatialGraph(this);
             Pine.Infrastructure.Ai.ScanDiagnostics.Reported += line => global::Android.Util.Log.Info("PineScan", line);
 
             var serviceProvider = PineCompositionRoot.Build(PineHeadProfile.Android, options =>
             {
                 options.Ai.OcrModelDirectory ??= ocrModels;
+                options.Ai.SpatialGraphModelDirectory ??= spatialGraphModels;
             },
             services => services.UseCameraSource<AndroidCameraSource>());
 

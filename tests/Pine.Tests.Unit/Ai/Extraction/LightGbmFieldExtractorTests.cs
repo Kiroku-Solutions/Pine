@@ -138,8 +138,8 @@ public class LightGbmFieldExtractorTests
             return services.Any(d => d.ServiceType == typeof(INlpFieldExtractor));
         }
 
-        Registered(_ => { }).Should().BeFalse("with no model path nothing changes");
-        Registered(o => o.LightGbm.ModelDirectory = TinyDir).Should().BeTrue();
-        Registered(o => { o.LightGbm.ModelDirectory = TinyDir; o.LightGbm.Enabled = false; }).Should().BeFalse();
+        Registered(o => o.SpatialGraph.Enabled = false).Should().BeFalse("with no model path nothing changes");
+        Registered(o => { o.LightGbm.ModelDirectory = TinyDir; o.SpatialGraph.Enabled = false; }).Should().BeTrue();
+        Registered(o => { o.LightGbm.ModelDirectory = TinyDir; o.LightGbm.Enabled = false; o.SpatialGraph.Enabled = false; }).Should().BeFalse();
     }
 }

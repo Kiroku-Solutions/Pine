@@ -14,6 +14,7 @@ internal static class OcrModelInstaller
 {
     private const string StampFileName = ".apk-stamp";
     private static readonly string[] OcrFiles = ["det.onnx", "rec.onnx", "dict_latin_v5.txt"];
+    private static readonly string[] SpatialGraphFiles = ["model_int8.onnx", "tokenizer.json", "calibration.json"];
 
     /// <summary>Installs the OCR models and returns the directory that holds them.</summary>
     internal static string Install(Context context)
@@ -31,6 +32,36 @@ internal static class OcrModelInstaller
         foreach (var name in OcrFiles)
         {
             ExtractAsset(assets, "ocr/" + name, Path.Combine(target, name));
+        }
+
+        WriteStamp(target, stamp);
+        return target;
+    }
+
+    /// <summary>
+    /// Installs the optional Pine-SpatialGraphFormer receipt-extraction model the same way. Returns the directory, or
+    /// <see langword="null"/> when this APK was built without the model (the heuristic extractor then runs).
+    /// </summary>
+    internal static string? InstallSpatialGraph(Context context)
+    {
+        var assets = context.Assets!;
+        var present = assets.List("spatialgraph") ?? [];
+        if (!SpatialGraphFiles.All(present.Contains))
+        {
+            return null;
+        }
+
+        var target = Path.Combine(context.FilesDir!.AbsolutePath, "spatialgraph-models");
+        Directory.CreateDirectory(target);
+        var stamp = GetApkStamp(context);
+        if (IsUpToDate(target, stamp, SpatialGraphFiles))
+        {
+            return target;
+        }
+
+        foreach (var name in SpatialGraphFiles)
+        {
+            ExtractAsset(assets, "spatialgraph/" + name, Path.Combine(target, name));
         }
 
         WriteStamp(target, stamp);

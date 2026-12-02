@@ -66,6 +66,13 @@ public sealed class PineInfrastructureOptions
     public Ai.Extraction.LightGbmOptions LightGbm { get; } = new();
 
     /// <summary>
+    /// Optional Pine-SpatialGraphFormer field-extraction model (research/phase2). Used when <c>model_int8.onnx</c> is found in
+    /// <see cref="Ai.Extraction.SpatialGraphOptions.ResolvedDirectory"/> (by default <c>Assets/Ai/spatialgraph</c> beside the
+    /// application); otherwise nothing is registered and the heuristic extractor runs. Takes precedence over <see cref="LightGbm"/>.
+    /// </summary>
+    public Ai.Extraction.SpatialGraphOptions SpatialGraph { get; } = new();
+
+    /// <summary>
     /// Which OCR engine the receipt pipeline uses (docs/65). Only consulted when
     /// <see cref="IncludeReceiptVision"/> is true. Default <see cref="Pine.Core.Ai.OcrBackend.Paddle"/>.
     /// </summary>

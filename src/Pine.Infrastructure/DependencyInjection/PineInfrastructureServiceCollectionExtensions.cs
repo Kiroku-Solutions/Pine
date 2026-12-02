@@ -229,6 +229,18 @@ public static class PineInfrastructureServiceCollectionExtensions
         services.TryAddSingleton<IReceiptRegionReader>(sp =>
             new Pine.Infrastructure.Ai.Vision.SkiaReceiptRegionReader(sp.GetService<IOcrEngine>()));
 
+        // Optional learned extractor (Pine-SpatialGraphFormer ONNX). Registered only when its model file is present, so with
+        // no model nothing new exists in the container and behaviour is unchanged. Registered first: it wins over LightGBM.
+        if (options.SpatialGraph.IsConfigured)
+        {
+            var spatialGraphOptions = options.SpatialGraph;
+            services.TryAddSingleton<INlpFieldExtractor>(sp =>
+                new Pine.Infrastructure.Ai.Extraction.SpatialGraphFieldExtractor(
+                    spatialGraphOptions,
+                    new Pine.Infrastructure.Ai.Extraction.HeuristicFieldExtractor(),
+                    sp.GetService<Microsoft.Extensions.Logging.ILogger<Pine.Infrastructure.Ai.Extraction.SpatialGraphFieldExtractor>>()));
+        }
+
         // Optional learned extractor (LightGBM ONNX). Registered only when a model directory is configured, so with
         // no models nothing new exists in the container and behaviour is unchanged.
         if (options.LightGbm.IsConfigured)
