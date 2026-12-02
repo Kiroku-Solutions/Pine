@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC FIXTURE: fake RUC / names, bare factura (no wrapper), per-line descuento, IVA 15% + 0%. Not real data. -->
+<factura id="comprobante" version="1.1.0">
+  <infoTributaria>
+    <ambiente>2</ambiente>
+    <tipoEmision>1</tipoEmision>
+    <razonSocial>DISTRIBUIDORA EJEMPLO CIA. LTDA.</razonSocial>
+    <nombreComercial>MINIMARKET EJEMPLO</nombreComercial>
+    <ruc>1790000000001</ruc>
+    <claveAcceso>2003202501179000000000120020020000004560000045610</claveAcceso>
+    <codDoc>01</codDoc>
+    <estab>002</estab>
+    <ptoEmi>002</ptoEmi>
+    <secuencial>000000456</secuencial>
+    <dirMatriz>AV. IMAGINARIA S/N</dirMatriz>
+  </infoTributaria>
+  <infoFactura>
+    <fechaEmision>20/03/2025</fechaEmision>
+    <dirEstablecimiento>AV. IMAGINARIA S/N</dirEstablecimiento>
+    <obligadoContabilidad>NO</obligadoContabilidad>
+    <tipoIdentificacionComprador>04</tipoIdentificacionComprador>
+    <razonSocialComprador>EMPRESA COMPRADORA DE PRUEBA</razonSocialComprador>
+    <identificacionComprador>1799999999001</identificacionComprador>
+    <direccionComprador>CALLE INVENTADA 55</direccionComprador>
+    <totalSinImpuestos>16.98</totalSinImpuestos>
+    <totalDescuento>0.55</totalDescuento>
+    <totalConImpuestos>
+      <totalImpuesto>
+        <codigo>2</codigo>
+        <codigoPorcentaje>4</codigoPorcentaje>
+        <baseImponible>16.18</baseImponible>
+        <valor>2.43</valor>
+      </totalImpuesto>
+      <totalImpuesto>
+        <codigo>2</codigo>
+        <codigoPorcentaje>0</codigoPorcentaje>
+        <baseImponible>0.80</baseImponible>
+        <valor>0.00</valor>
+      </totalImpuesto>
+    </totalConImpuestos>
+    <propina>0.00</propina>
+    <importeTotal>19.41</importeTotal>
+    <moneda>DOLAR</moneda>
+  </infoFactura>
+  <detalles>
+    <detalle>
+      <codigoPrincipal>B010</codigoPrincipal>
+      <descripcion>DETERGENTE EN POLVO 1KG</descripcion>
+      <cantidad>2.000000</cantidad>
+      <precioUnitario>2.7500</precioUnitario>
+      <descuento>0.55</descuento>
+      <precioTotalSinImpuesto>4.95</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>4.95</baseImponible><valor>0.74</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>B011</codigoPrincipal>
+      <descripcion>SHAMPOO ANTICASPA 400ML</descripcion>
+      <cantidad>1.000000</cantidad>
+      <precioUnitario>6.2349</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>6.23</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>6.23</baseImponible><valor>0.93</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>B012</codigoPrincipal>
+      <descripcion>PAPEL HIGIENICO 12 ROLLOS</descripcion>
+      <cantidad>1.000000</cantidad>
+      <precioUnitario>4.9990</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>5.00</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>5.00</baseImponible><valor>0.75</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>B013</codigoPrincipal>
+      <descripcion>AGUA SIN GAS 600ML</descripcion>
+      <cantidad>2.000000</cantidad>
+      <precioUnitario>0.4000</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>0.80</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>0</codigoPorcentaje><tarifa>0</tarifa><baseImponible>0.80</baseImponible><valor>0.00</valor></impuesto></impuestos>
+    </detalle>
+  </detalles>
+</factura>

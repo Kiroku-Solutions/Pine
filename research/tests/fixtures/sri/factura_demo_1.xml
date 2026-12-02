@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC FIXTURE: fake RUC / names, autorizacion wrapper with CDATA comprobante. Not real data. -->
+<autorizacion>
+  <estado>AUTORIZADO</estado>
+  <numeroAutorizacion>0000000000000000000000000000000000000000000000000</numeroAutorizacion>
+  <fechaAutorizacion>2025-03-15T10:32:11-05:00</fechaAutorizacion>
+  <ambiente>PRODUCCION</ambiente>
+  <comprobante><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<factura id="comprobante" version="1.1.0">
+  <infoTributaria>
+    <ambiente>2</ambiente>
+    <tipoEmision>1</tipoEmision>
+    <razonSocial>COMERCIAL DEMO S.A.</razonSocial>
+    <nombreComercial>SUPERMERCADO DEMO</nombreComercial>
+    <ruc>1790000000001</ruc>
+    <claveAcceso>1503202501179000000000120010010000001230000012310</claveAcceso>
+    <codDoc>01</codDoc>
+    <estab>001</estab>
+    <ptoEmi>001</ptoEmi>
+    <secuencial>000000123</secuencial>
+    <dirMatriz>CALLE FICTICIA 123 Y AVENIDA INEXISTENTE</dirMatriz>
+  </infoTributaria>
+  <infoFactura>
+    <fechaEmision>15/03/2025</fechaEmision>
+    <dirEstablecimiento>CALLE FICTICIA 123</dirEstablecimiento>
+    <obligadoContabilidad>SI</obligadoContabilidad>
+    <tipoIdentificacionComprador>05</tipoIdentificacionComprador>
+    <razonSocialComprador>COMPRADOR DE PRUEBA</razonSocialComprador>
+    <identificacionComprador>0912345678</identificacionComprador>
+    <direccionComprador>CALLE FALSA 742</direccionComprador>
+    <totalSinImpuestos>16.81</totalSinImpuestos>
+    <totalDescuento>0.00</totalDescuento>
+    <totalConImpuestos>
+      <totalImpuesto>
+        <codigo>2</codigo>
+        <codigoPorcentaje>4</codigoPorcentaje>
+        <baseImponible>16.81</baseImponible>
+        <valor>2.52</valor>
+      </totalImpuesto>
+    </totalConImpuestos>
+    <propina>0.00</propina>
+    <importeTotal>19.33</importeTotal>
+    <moneda>DOLAR</moneda>
+  </infoFactura>
+  <detalles>
+    <detalle>
+      <codigoPrincipal>A001</codigoPrincipal>
+      <descripcion>ARROZ SUPER EXTRA 2 KG</descripcion>
+      <cantidad>2.000000</cantidad>
+      <precioUnitario>1.8750</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>3.75</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>3.75</baseImponible><valor>0.56</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>A002</codigoPrincipal>
+      <descripcion>ACEITE VEGETAL 1 LITRO</descripcion>
+      <cantidad>1.000000</cantidad>
+      <precioUnitario>3.4567</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>3.46</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>3.46</baseImponible><valor>0.52</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>A003</codigoPrincipal>
+      <descripcion>LECHE ENTERA 1L</descripcion>
+      <cantidad>6.000000</cantidad>
+      <precioUnitario>0.9832</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>5.90</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>5.90</baseImponible><valor>0.89</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>A004</codigoPrincipal>
+      <descripcion>ATUN EN ACEITE 170G</descripcion>
+      <cantidad>3.000000</cantidad>
+      <precioUnitario>1.2345</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>3.70</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>3.70</baseImponible><valor>0.56</valor></impuesto></impuestos>
+    </detalle>
+  </detalles>
+  <infoAdicional>
+    <campoAdicional nombre="Email">comprador.prueba@example.invalid</campoAdicional>
+  </infoAdicional>
+</factura>]]></comprobante>
+</autorizacion>

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC FIXTURE: fake RUC / names, namespaced wrapper + CDATA, long descriptions (2-row), propina. Not real data. -->
+<ns2:autorizacion xmlns:ns2="http://ec.gob.sri.ws.autorizacion">
+  <estado>AUTORIZADO</estado>
+  <numeroAutorizacion>0000000000000000000000000000000000000000000000000</numeroAutorizacion>
+  <comprobante><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<factura id="comprobante" version="1.1.0">
+  <infoTributaria>
+    <ambiente>2</ambiente>
+    <tipoEmision>1</tipoEmision>
+    <razonSocial>RESTAURANTE DE PRUEBA S.A.S.</razonSocial>
+    <ruc>1790000000001</ruc>
+    <claveAcceso>0104202501179000000000120030030000007890000078910</claveAcceso>
+    <codDoc>01</codDoc>
+    <estab>003</estab>
+    <ptoEmi>003</ptoEmi>
+    <secuencial>000000789</secuencial>
+    <dirMatriz>PLAZA SIMULADA 9</dirMatriz>
+  </infoTributaria>
+  <infoFactura>
+    <fechaEmision>01/04/2025</fechaEmision>
+    <dirEstablecimiento>PLAZA SIMULADA 9</dirEstablecimiento>
+    <obligadoContabilidad>NO</obligadoContabilidad>
+    <tipoIdentificacionComprador>07</tipoIdentificacionComprador>
+    <razonSocialComprador>CONSUMIDOR FINAL DE PRUEBA</razonSocialComprador>
+    <identificacionComprador>9999999999999</identificacionComprador>
+    <totalSinImpuestos>21.40</totalSinImpuestos>
+    <totalDescuento>0.00</totalDescuento>
+    <totalConImpuestos>
+      <totalImpuesto>
+        <codigo>2</codigo>
+        <codigoPorcentaje>4</codigoPorcentaje>
+        <baseImponible>21.40</baseImponible>
+        <valor>3.21</valor>
+      </totalImpuesto>
+    </totalConImpuestos>
+    <propina>1.50</propina>
+    <importeTotal>26.11</importeTotal>
+    <moneda>DOLAR</moneda>
+  </infoFactura>
+  <detalles>
+    <detalle>
+      <codigoPrincipal>R001</codigoPrincipal>
+      <descripcion>HAMBURGUESA DOBLE CARNE CON QUESO, TOCINO Y PAPAS FRITAS GRANDES</descripcion>
+      <cantidad>2.000000</cantidad>
+      <precioUnitario>6.3478</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>12.70</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>12.70</baseImponible><valor>1.91</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>R002</codigoPrincipal>
+      <descripcion>JUGO NATURAL DE NARANJA SIN AZUCAR AGREGADA VASO GRANDE 16 ONZAS</descripcion>
+      <cantidad>2.000000</cantidad>
+      <precioUnitario>1.7391</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>3.48</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>3.48</baseImponible><valor>0.52</valor></impuesto></impuestos>
+    </detalle>
+    <detalle>
+      <codigoPrincipal>R003</codigoPrincipal>
+      <descripcion>ENSALADA CESAR CON POLLO A LA PARRILLA Y ADEREZO DE LA CASA</descripcion>
+      <cantidad>1.000000</cantidad>
+      <precioUnitario>5.2174</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>5.22</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa><baseImponible>5.22</baseImponible><valor>0.78</valor></impuesto></impuestos>
+    </detalle>
+  </detalles>
+  <infoAdicional>
+    <campoAdicional nombre="Telefono">0999999999</campoAdicional>
+  </infoAdicional>
+</factura>]]></comprobante>
+</ns2:autorizacion>
