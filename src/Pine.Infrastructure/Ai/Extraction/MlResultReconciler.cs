@@ -27,7 +27,14 @@ internal static class MlResultReconciler
                     },
                     ReceiptAccountingReconciler.Evaluate(theirs));
             default:
-                return guarded;
+                // Neither reading closes the books: an empty model reading must not erase the heuristic's lines.
+                return (guarded.LineItems?.Count ?? 0) == 0 && (heuristic.LineItems?.Count ?? 0) > 0
+                    ? guarded with
+                    {
+                        LineItems = heuristic.LineItems,
+                        Confidence = guarded.Confidence with { LineItems = heuristic.Confidence.LineItems },
+                    }
+                    : guarded;
         }
     }
 

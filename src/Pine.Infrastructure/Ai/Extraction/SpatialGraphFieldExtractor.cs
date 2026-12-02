@@ -61,10 +61,10 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
         {
             return SpatialGraphModel.Load(_options.ResolvedDirectory);
         }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or KeyNotFoundException
-                                       or InvalidOperationException or FormatException or UnauthorizedAccessException
-                                       or InvalidCastException)
+        catch (Exception ex)
         {
+            // Any failure (including the ONNX runtime's own exception types) means "use the heuristic"; it must be visible on a device.
+            ScanDiagnostics.Report($"spatial unavailable dir={_options.ResolvedDirectory} {ex.GetType().Name}: {ex.Message}");
             if (_logger is not null)
                 LogUnavailable(_logger, ex.Message);
             return null;
@@ -75,16 +75,22 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
     public ReceiptExtractionResult ExtractFields(IReadOnlyList<OcrWord> ocrWords)
     {
         var heuristic = _heuristic.ExtractFields(ocrWords);
-        if (ocrWords is null || ocrWords.Count == 0 || _disposed || _model.Value is not { } model)
+        if (ocrWords is null || ocrWords.Count == 0 || _disposed)
             return heuristic;
 
         try
         {
-            return Overlay(heuristic, ocrWords, model);
+            if (_model.Value is not { } model)
+                return heuristic;
+            var result = Overlay(heuristic, ocrWords, model);
+            ScanDiagnostics.Report(
+                $"spatial ok words={ocrWords.Count} items_ml={(result.LineItems?.Count ?? 0)} items_heuristic={(heuristic.LineItems?.Count ?? 0)} "
+                + $"total_ml={result.TotalAmount} total_heuristic={heuristic.TotalAmount}");
+            return result;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IndexOutOfRangeException
-                                       or FormatException or OverflowException or KeyNotFoundException or ObjectDisposedException)
+        catch (Exception ex)
         {
+            ScanDiagnostics.Report($"spatial failed {ex.GetType().Name}: {ex.Message}");
             if (_logger is not null)
                 LogInferenceFailed(_logger, ex);
             return heuristic;
@@ -103,6 +109,12 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
         var input = SpatialGraphFeatures.Build(words, model.Tokenizer.Encode);
         var prediction = model.Predict(model.Run(input));
         var decoded = SpatialGraphDecoder.Decode(input, prediction.NodePred, prediction.NodeConfidence, prediction.LinkPred);
+
+        // TEMPORARY on-device diagnosis: every word with its predicted role, in chunks that fit one logcat entry.
+        var dump = string.Join(" ; ", input.Texts.Select((t, i) => $"{t}|{SpatialGraphDecoder.Labels[prediction.NodePred[i]]}"));
+        for (var at = 0; at < dump.Length; at += 800)
+            ScanDiagnostics.Report("spatial words " + new string(dump.AsSpan(at, Math.Min(800, dump.Length - at))));
+        ScanDiagnostics.Report($"spatial decoded items={decoded.Items.Count} total={decoded.Total} merchant={decoded.Merchant}");
 
         var lineTexts = input.Texts.Select((t, i) => (Text: t, Row: input.Rows[i]))
             .GroupBy(x => x.Row).Select(g => string.Join(' ', g.Select(x => x.Text))).ToList();
