@@ -95,6 +95,33 @@ public class SpatialGraphFieldExtractorTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void A_zero_DSCTO_column_never_becomes_the_item_total()
+    {
+        // Ecuador pharmacy ticket: CANT | PVP UNI | DSCTO | TOTAL, item name above its numbers.
+        var words = new List<OcrWord>();
+        void Add(string text, float x, float y, float w) => words.Add(new OcrWord
+        {
+            Text = text, Confidence = 0.95f, BoundingBox = new BoundingBox { X = x, Y = y, Width = w, Height = 20 },
+        });
+        Add("FARMACIAS", 150, 10, 200);
+        Add("CANT", 20, 100, 60); Add("PVP UNI", 150, 100, 90); Add("DSCTO", 280, 100, 80); Add("TOTAL", 400, 100, 80);
+        var y = 140f;
+        foreach (var (name, qty, unit, total) in new[] { ("DOLORGESIC CAP 600MG", "12", "0.4400", "5.2800"), ("UMBRAL TAB REC 1G", "10", "0.5082", "5.0820"), ("SINGRIPAL TAB CAP", "6", "0.2000", "1.2000") })
+        {
+            Add(name, 20, y, 300);
+            Add(qty, 20, y + 30, 40); Add(unit, 150, y + 30, 90); Add("0.0000", 280, y + 30, 80); Add(total, 400, y + 30, 80);
+            y += 70;
+        }
+
+        Add("TOTAL USD", 20, y + 20, 120); Add("11.5820", 400, y + 20, 100);
+        using var extractor = new SpatialGraphFieldExtractor(new SpatialGraphOptions { ModelDirectory = ModelDirectory() }, new FixedExtractor(Heuristic));
+
+        var items = extractor.ExtractFields(words).LineItems ?? [];
+
+        items.Where(i => i.Kind == Pine.Core.Transactions.LineItemKind.Product).Should().OnlyContain(i => i.TotalPrice > 0m);
+    }
+
+    [Fact]
     public void An_empty_page_returns_the_heuristic_result()
     {
         using var extractor = new SpatialGraphFieldExtractor(new SpatialGraphOptions { ModelDirectory = ModelDirectory() }, new FixedExtractor(Heuristic));

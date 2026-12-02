@@ -142,6 +142,10 @@ public sealed partial class SpatialGraphFieldExtractor : INlpFieldExtractor, IDi
                 continue;
             var quantity = d.Quantity is not null && ReceiptNumberParser.TryParseToken(d.Quantity, separator, out var q) && q > 0m ? q : 1m;
             var unit = d.UnitPrice is not null && ReceiptNumberParser.TryParse(d.UnitPrice, separator, out var u) ? u : price / quantity;
+            // Ecuador-style columns CANT | PVP UNI | DSCTO | TOTAL: the model can pick the all-zero DSCTO column as the item total.
+            // A zero total next to a real quantity x unit price is that mistake; the line is worth quantity x unit.
+            if (!d.IsDiscount && price == 0m && quantity * unit > 0m)
+                price = Math.Round(quantity * unit, 2, MidpointRounding.AwayFromZero);
             items.Add(d.IsDiscount
                 ? new ReceiptLineItem(d.Name ?? "Discount", 1m, -Math.Abs(price), -Math.Abs(price), LineItemKind.Discount)
                 : new ReceiptLineItem(d.Name ?? string.Empty, quantity, unit, price, LineItemKind.Product));
