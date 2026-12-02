@@ -1,7 +1,10 @@
 """End-to-end check with the REAL OCR: synthetic docs -> rendered image -> PP-OCRv5 ONNX (app models) -> exported
 SpatialGraphFormer INT8 -> decode -> eval_fields. Measures what the phone does, minus the camera.
 
-  python research/scripts/e2e_ocr_eval.py [--n 40] [--layouts invoice receipt] [--seed 777] [--scale 2] [--save DIR]
+  python research/scripts/e2e_ocr_eval.py [--n 40] [--layouts invoice receipt pharmacy] [--seed 777] [--scale 2] [--save DIR]
+
+`pharmacy` = the numbers-row-then-name-row ticket of the generator (item_layout='below'); it is already page-sized (~2300 px)
+so it is rendered at scale 1.
 
 Run with the main venv (needs onnxruntime, tokenizers, PIL, the app OCR models; see sri_xml_to_labels.ocr_available).
 Docs use the generator with noise=0 and ocr=off, so every loss comes from rendering + OCR + model, not from the
@@ -28,11 +31,12 @@ import sri_xml_to_labels as S  # noqa: E402
 import synth_receipts as SR  # noqa: E402
 
 MODELS = RESEARCH / "checkpoints" / "pine_spatialgraphformer"
-FONTS = {"invoice": ["arial.ttf", "calibri.ttf", "times.ttf", "verdana.ttf"], "receipt": ["cour.ttf", "lucon.ttf", "arial.ttf"]}
+FONTS = {"invoice": ["arial.ttf", "calibri.ttf", "times.ttf", "verdana.ttf"], "receipt": ["cour.ttf", "lucon.ttf", "arial.ttf"],
+         "pharmacy": ["arial.ttf"]}  # the pharmacy 'values-then-name' ticket is a wide page (~2300 px) in arial, like the real photo
 
 
 def render(doc: dict, scale: int, rng: np.random.Generator) -> Image.Image:
-    layout = doc["layout"]
+    layout = "pharmacy" if doc.get("item_layout") == "below" else doc["layout"]
     fonts = FONTS[layout]
     name = fonts[int(rng.integers(len(fonts)))]
     W, H = doc["width"] * scale, doc["height"] * scale
@@ -89,10 +93,11 @@ def main():
         for i in range(a.n):
             d = SR.generate(i, seed=a.seed, noise=0.0, layouts=layout, ocr="off", vocab_split="dev")
             d["id"] = f"{layout}_{d['id']}"  # same (seed, i) across layouts would collide
-            img = render(d, a.scale, rng)
+            sc = 1 if layout == "pharmacy" else a.scale
+            img = render(d, sc, rng)
             if save:
                 img.save(save / f"{layout}_{i:03d}_{d['locale']}.png")
-            ow = [{"text": w["text"], "box": [round(v / a.scale) for v in w["box"]], "conf": w["conf"]}
+            ow = [{"text": w["text"], "box": [round(v / sc) for v in w["box"]], "conf": w["conf"]}
                   for w in ocr(img)]
             if not ow:
                 pred = {"id": d["id"], "line_items": []}
