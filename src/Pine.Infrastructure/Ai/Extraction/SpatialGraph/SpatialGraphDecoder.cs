@@ -30,6 +30,8 @@ internal static partial class SpatialGraphDecoder
 
     [GeneratedRegex(@"^(x\d+|\d+\s*x|x)$", Opts)] private static partial Regex QuantityToken();
     [GeneratedRegex(@"^x\d{2,}$", Opts)] private static partial Regex PackSize();
+    // shortcut: "7 UP" reads as qty 7 + name "UP"; applied only when the model found no quantity (OCR phrase boxes glue "2 SUNDAE").
+    [GeneratedRegex(@"^(\d{1,3}(?:[.,]\d{1,3})?)\s+([^\W\d_].*)$", RegexOptions.CultureInvariant)] private static partial Regex LeadingQuantity();
     [GeneratedRegex(@"^rp\.?$", Opts)] private static partial Regex RupiahOnly();
     [GeneratedRegex(@"^rp\.?", Opts)] private static partial Regex RupiahPrefix();
     [GeneratedRegex(@"^rp\.?\d", Opts)] private static partial Regex RupiahPrefixedAmount();
@@ -140,9 +142,16 @@ internal static partial class SpatialGraphDecoder
             var unit = Amount(Sel(ItemUnit));
             var price = Amount(totals);
             var name = string.Join(' ', parts.OrderBy(p => p.Pos).Select(p => p.Text));
+            var qty = QuantityValue([.. Sel(ItemQty).Select(i => f.Texts[i])], [.. qtyDesc.Select(i => f.Texts[i])]);
+            if (qty is null && LeadingQuantity().Match(name) is { Success: true } lead)
+            {
+                qty = lead.Groups[1].Value.Replace(',', '.');
+                name = lead.Groups[2].Value;
+            }
+
             items.Add((new DecodedItem(
                 name.Length == 0 ? null : name,
-                QuantityValue([.. Sel(ItemQty).Select(i => f.Texts[i])], [.. qtyDesc.Select(i => f.Texts[i])]),
+                qty,
                 unit.Length == 0 ? null : unit,
                 price,
                 isDiscount,

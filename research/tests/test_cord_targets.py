@@ -136,3 +136,14 @@ def test_train_loss_ignores_minus_100():
     assert torch.allclose(a, b)
     a.backward()
     assert node.grad[0, 1].abs().sum() == 0
+
+
+def test_decoder_leading_number_in_name_is_qty_only_when_no_qty_read():
+    (it,) = _decode(["2 SUNDAE", "20.40"], ["ITEM_DESC", "ITEM_TOTAL"])
+    assert it["qty"] == "2" and it["name"] == "SUNDAE"
+    (it,) = _decode(["0,5 WHISKEY", "20.40"], ["ITEM_DESC", "ITEM_TOTAL"])
+    assert it["qty"] == "0.5" and it["name"] == "WHISKEY"
+    (it,) = _decode(["3", "7 UP", "5.00"], ["ITEM_QTY", "ITEM_DESC", "ITEM_TOTAL"])
+    assert it["qty"] == "3" and it["name"] == "7 UP"
+    (it,) = _decode(["COCA COLA 2L", "5.00"], ["ITEM_DESC", "ITEM_TOTAL"])
+    assert it["qty"] is None and it["name"] == "COCA COLA 2L"

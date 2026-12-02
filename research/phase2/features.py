@@ -363,6 +363,9 @@ def _join_amount(texts):
 
 
 _QTY_TOK = re.compile(r"^(x\d+|\d+\s*x|x)$", re.I)
+# OCR returns a whole phrase box, so "2 SUNDAE" arrives as one word the model calls a name: with no quantity read, a leading
+# number followed by a word is the quantity. shortcut: "7 UP" reads as qty 7, name "UP"; it only applies when no ITEM_QTY exists.
+_LEAD_QTY = re.compile(r"^(\d{1,3}(?:[.,]\d{1,3})?)\s+([^\W\d_].*)$")
 _PACK = re.compile(r"^x\d{2,}$", re.I)  # 'X12'/'X99' inside a name is a pack size, not a quantity (CORD uses x1..x4)
 _RP_PRE = re.compile(r"^rp\.?", re.I)
 _CLEAN_AMT = re.compile(r"^[^\d\-]{0,3}-?(\d{1,3}([.,]\d{3})*([.,]\d{1,2})?|\d+([.,]\d+)?)$")
@@ -469,9 +472,14 @@ def decode_doc(f: dict, node_pred: np.ndarray, node_conf: np.ndarray, link_pred:
                     parts.append((pos(i), pre))
                 toks.append(num)
             amt[role] = _item_amount(toks)
+        name = " ".join(t for _, t in sorted(parts)) or None
+        qty = _qty_value([texts[i] for i in sel("ITEM_QTY")], [texts[i] for i in qty_desc])
+        lead = _LEAD_QTY.match(name) if name and qty is None else None
+        if lead:
+            qty, name = lead.group(1).replace(",", "."), lead.group(2)
         items.append({
-            "name": " ".join(t for _, t in sorted(parts)) or None,
-            "qty": _qty_value([texts[i] for i in sel("ITEM_QTY")], [texts[i] for i in qty_desc]),
+            "name": name,
+            "qty": qty,
             "unit_price": amt["u"] or None,
             "price": amt["t"],
             "kind": "discount" if (sel("ITEM_DISCOUNT") and not sel("ITEM_TOTAL")) else "product",
