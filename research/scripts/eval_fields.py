@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -111,8 +112,19 @@ def _n_rows(it):
     return len(it["rows"]) if it.get("rows") else None
 
 
-def item_match(pred: dict, gt: dict) -> bool:
-    """TP criteria: price within 0.01, same kind, name similarity >= 0.80, qty equal when GT annotates it."""
+def qty_norm(q) -> float | None:
+    """Digits of a qty string: 'x2' / '2 x' / '1X' / '2' -> 2.0; a bare 'x' -> 1.0; no digits -> None."""
+    t = str(q if q is not None else "").strip()
+    if re.fullmatch(r"[xX]", t):
+        return 1.0
+    m = re.search(r"\d+(?:[.,]\d+)?", t)
+    return float(m.group(0).replace(",", ".")) if m else None
+
+
+def item_match(pred: dict, gt: dict, strict_qty: bool = False) -> bool:
+    """TP criteria: price within 0.01, same kind, name similarity >= 0.80, qty equal when GT annotates it.
+    qty is compared after normalising BOTH sides to their digits ('x2' == '2', '1 x' == '1');
+    strict_qty=True restores the old behaviour (norm_amount of the raw strings)."""
     a, b = norm_amount(pred.get("price")), norm_amount(gt.get("price"))
     if a is None or b is None or abs(a - b) > 0.01 + 1e-9:
         return False
@@ -121,15 +133,18 @@ def item_match(pred: dict, gt: dict) -> bool:
     if SequenceMatcher(None, norm_text(pred.get("name")), norm_text(gt.get("name"))).ratio() < NAME_SIM:
         return False
     if gt.get("qty") not in (None, ""):
-        qa, qb = norm_amount(pred.get("qty")), norm_amount(gt.get("qty"))
+        if strict_qty:
+            qa, qb = norm_amount(pred.get("qty")), norm_amount(gt.get("qty"))
+        else:
+            qa, qb = qty_norm(pred.get("qty")), qty_norm(gt.get("qty"))
         if qa is None or qb is None or abs(qa - qb) > 1e-6:
             return False
     return True
 
 
-def max_matching(preds: list[dict], gts: list[dict]) -> list[tuple[int, int]]:
+def max_matching(preds: list[dict], gts: list[dict], strict_qty: bool = False) -> list[tuple[int, int]]:
     """Maximum bipartite matching on item_match (Kuhn); optimal count, deterministic."""
-    adj = [[j for j, g in enumerate(gts) if item_match(p, g)] for p in preds]
+    adj = [[j for j, g in enumerate(gts) if item_match(p, g, strict_qty)] for p in preds]
     owner = {}
 
     def try_(i, seen):
@@ -149,6 +164,7 @@ def max_matching(preds: list[dict], gts: list[dict]) -> list[tuple[int, int]]:
 
 def evaluate_extended(docs: list[dict], preds: dict[str, dict]) -> dict:
     li = {"tp": 0, "fp": 0, "fn": 0}
+    li_strict = {"tp": 0, "fp": 0, "fn": 0}
     two = {"tp": 0, "fp": 0, "fn": 0}
     recon_ok = recon_n = 0
     brier, ece_bins = [], [[0, 0.0, 0.0] for _ in range(10)]  # per bin: n, sum conf, sum correct
@@ -163,6 +179,10 @@ def evaluate_extended(docs: list[dict], preds: dict[str, dict]) -> dict:
             li["tp"] += len(pairs)
             li["fp"] += len(pit) - len(pairs)
             li["fn"] += len(gts) - len(pairs)
+            ps = max_matching(pit, gts, strict_qty=True)
+            li_strict["tp"] += len(ps)
+            li_strict["fp"] += len(pit) - len(ps)
+            li_strict["fn"] += len(gts) - len(ps)
             g2 = {j for j, g in enumerate(gts) if (_n_rows(g) or 0) >= 2}
             p2 = {i for i, p in enumerate(pit) if (_n_rows(p) or 0) >= 2}
             tp2 = sum(1 for i, j in pairs if j in g2 and i in p2)
@@ -194,12 +214,14 @@ def evaluate_extended(docs: list[dict], preds: dict[str, dict]) -> dict:
                 b[1] += c
                 b[2] += y
     _, _, li_f1 = _prf(**li)
+    _, _, li_s_f1 = _prf(**li_strict)
     _, _, two_f1 = _prf(**two)
     n = len(brier)
     ece = sum(b[0] * abs(b[1] - b[2]) / b[0] for b in ece_bins if b[0]) / n if n else None
     r = lambda x: None if x is None else round(x, 4)  # noqa: E731
     return {
         "line_item_f1": {**li, "f1": r(li_f1) if n_li_docs else None, "docs": n_li_docs},
+        "line_item_f1_strict": {**li_strict, "f1": r(li_s_f1) if n_li_docs else None, "docs": n_li_docs},
         "two_row_grouping_f1": {**two, "f1": r(two_f1) if (two["tp"] + two["fn"] + two["fp"]) else None},
         "accounting_reconciliation_rate": {"ok": recon_ok, "n": recon_n,
                                            "rate": r(recon_ok / recon_n) if recon_n else None},

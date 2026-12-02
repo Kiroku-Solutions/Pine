@@ -144,6 +144,20 @@ def _row_role(first: str, has_pct: bool) -> str | None:
     return None
 
 
+IGNORE = -100  # node target that the loss skips (cross_entropy ignore_index)
+_RP = re.compile(r"^rp\.?$", re.I)
+# CORD source field -> role. Modifiers (sub_*), row numbers, per-item discounts and others are NOT item roles.
+_CORD_ROLE = {"nm": "ITEM_DESC", "cnt": "ITEM_QTY", "unitprice": "ITEM_UNIT_PRICE", "price": "ITEM_TOTAL"}
+
+
+def _cord_role(w: dict) -> str:
+    """Role of a word that carries the CORD source field (`word['cord_field']`, scripts/convert_cord.py)."""
+    role = _CORD_ROLE.get(w["cord_field"], "O")
+    if role in ("ITEM_UNIT_PRICE", "ITEM_TOTAL") and _RP.match(w["text"].strip()):
+        return "O"  # the 'Rp' prefix token is not part of the amount
+    return role
+
+
 def _item_role(w: dict, it: dict | None) -> str:
     t = w["text"]
     if it is None:
@@ -195,6 +209,8 @@ def derive_targets(doc: dict) -> tuple[list[int], list[int]]:
         b = w.get("label", "O")
         if b != "O":
             lab[i] = b[2:]
+        elif w.get("cord_field"):
+            lab[i] = _cord_role(w)
         elif w.get("item_id") is not None and w["item_id"] >= 0:
             k = w["item_id"]
             lab[i] = _item_role(w, items[k] if k < len(items) else None)
@@ -211,17 +227,22 @@ def derive_targets(doc: dict) -> tuple[list[int], list[int]]:
         if role:
             for i in members:
                 t = words[i]["text"]
-                if lab[i] == "O" and _RE["num"].match(t) and any(c.isdigit() for c in t) and not _RE["pct"].match(t):
+                if lab[i] == "O" and not words[i].get("cord_field") and _RE["num"].match(t) and any(c.isdigit() for c in t) and not _RE["pct"].match(t):
                     lab[i] = role
+    if doc.get("line_items") is None:  # no line-item annotation (SROIE): item-row amounts are unlabelled, not negatives -> loss ignores them
+        for i, w in enumerate(words):
+            if lab[i] == "O" and _RE["a2"].match(w["text"].strip()):
+                lab[i] = "IGNORE"
     anchor = [-1] * n
     groups: dict[int, list[int]] = {}
     for i, w in enumerate(words):
-        if w.get("item_id") is not None and w["item_id"] >= 0 and L2I[lab[i]] in ITEM_ROLES:
+        if w.get("item_id") is not None and w["item_id"] >= 0 and lab[i] in L2I and L2I[lab[i]] in ITEM_ROLES:
             groups.setdefault(w["item_id"], []).append(i)
     for k, members in groups.items():
         it = items[k] if k < len(items) else {}
         pr = it.get("price")
-        nums = sorted((i for i in members if lab[i] in ("ITEM_TOTAL", "ITEM_UNIT_PRICE") and numlike(words[i]["text"])),
+        nums = sorted((i for i in members if lab[i] in ("ITEM_TOTAL", "ITEM_UNIT_PRICE") and numlike(words[i]["text"])
+                       and not words[i].get("cord_field")),
                       key=lambda i: (row_of[i], boxes[i][0]))
         if pr:  # rightmost numeric tokens that spell the price are ITEM_TOTAL, earlier numeric tokens the unit price
             for kk in range(1, len(nums) + 1):
@@ -235,7 +256,7 @@ def derive_targets(doc: dict) -> tuple[list[int], list[int]]:
         a = min(tot, key=lambda i: boxes[i][0]) if tot else members[0]
         for i in members:
             anchor[i] = a
-    return [L2I[x] for x in lab], anchor
+    return [IGNORE if x == "IGNORE" else L2I[x] for x in lab], anchor
 
 
 # ---------------------------------------------------------------- tokenizer + doc features
@@ -339,6 +360,47 @@ def _join_amount(texts):
     return "".join(fix_digits(t) for t in texts)
 
 
+_QTY_TOK = re.compile(r"^(x\d+|\d+\s*x|x)$", re.I)
+_PACK = re.compile(r"^x\d{2,}$", re.I)  # 'X12'/'X99' inside a name is a pack size, not a quantity (CORD uses x1..x4)
+_RP_PRE = re.compile(r"^rp\.?", re.I)
+_CLEAN_AMT = re.compile(r"^[^\d\-]{0,3}-?(\d{1,3}([.,]\d{3})*([.,]\d{1,2})?|\d+([.,]\d+)?)$")
+
+
+def _qty_value(qty_toks: list[str], desc_toks: list[str]) -> str | None:
+    """Quantity text. qty_toks: ITEM_QTY-labelled tokens (joined by space as before; 'x2'/'2x' -> digits); desc_toks:
+    qty-looking tokens the model called ITEM_DESC (used only when there is no real quantity). A bare 'x' means 1 and
+    is ignored whenever a numeric quantity exists ('1' + 'x' -> '1')."""
+    bare = lambda t: t.strip().lower() == "x"  # noqa: E731
+
+    def val(t: str) -> str:
+        t = t.strip()
+        if _QTY_TOK.match(t):
+            m = re.search(r"\d+", t)
+            return m.group(0) if m else "1"
+        return fix_digits(t)
+
+    real = [val(t) for t in qty_toks if not bare(t)]
+    if real:
+        return " ".join(real)
+    cand = [val(t) for t in desc_toks if not bare(t)] or [val(t) for t in qty_toks + desc_toks]
+    return cand[0] if cand else None
+
+
+def _item_amount(toks: list[str]) -> str:
+    """Amount of an item field from its tokens. 'Rp' prefix tokens are dropped; if the joined string is not one clean
+    amount (the model tagged a unit price AND the line total, e.g. '35.00035.000') the longest clean prefix wins."""
+    toks = [t for t in toks if not _RP.match(t.strip())]
+    toks = [_RP_PRE.sub("", t) if re.match(r"^rp\.?\d", t, re.I) else t for t in toks]
+    full = _join_amount(toks)
+    if _CLEAN_AMT.match(full):
+        return full
+    for k in range(len(toks) - 1, 0, -1):
+        j = _join_amount(toks[:k])
+        if _CLEAN_AMT.match(j):
+            return j
+    return full
+
+
 def _unglue(t: str):
     """'JABON13.1923' -> ('JABON', '13.1923'); plain tokens -> (None, t)."""
     m = _RE["glue"].match(t)
@@ -391,19 +453,23 @@ def decode_doc(f: dict, node_pred: np.ndarray, node_conf: np.ndarray, link_pred:
         tot = sel("ITEM_TOTAL") or sel("ITEM_DISCOUNT")
         if not tot:
             continue
-        parts = [(pos(i), texts[i]) for i in sel("ITEM_DESC")]
+        desc = sel("ITEM_DESC")
+        qty_desc = [i for i in desc if _QTY_TOK.match(texts[i].strip()) and not _PACK.match(texts[i].strip())]  # 'x2' / '1X' / '1 x' the model called a name
+        parts = [(pos(i), texts[i]) for i in desc if i not in qty_desc]
         amt = {}
         for role, idxs in (("u", sel("ITEM_UNIT_PRICE")), ("t", tot)):
             toks = []
             for i in idxs:
                 pre, num = _unglue(texts[i])
+                if pre and _RP.match(pre.strip()):
+                    pre = None  # 'Rp35.000' is one price token, not a name 'Rp' + amount
                 if pre:
                     parts.append((pos(i), pre))
                 toks.append(num)
-            amt[role] = _join_amount(toks)
+            amt[role] = _item_amount(toks)
         items.append({
             "name": " ".join(t for _, t in sorted(parts)) or None,
-            "qty": " ".join(fix_digits(texts[i]) for i in sel("ITEM_QTY")) or None,
+            "qty": _qty_value([texts[i] for i in sel("ITEM_QTY")], [texts[i] for i in qty_desc]),
             "unit_price": amt["u"] or None,
             "price": amt["t"],
             "kind": "discount" if (sel("ITEM_DISCOUNT") and not sel("ITEM_TOTAL")) else "product",

@@ -29,6 +29,8 @@ def _row(gate: str, threshold: str, value, ok: bool | None, note: str = "") -> d
 
 def _metric(m: dict, name: str, key: str, thr: float, gate: str, note: str = "") -> dict:
     h = _cal(m, name)
+    if h and key == "line_item_f1" and h.get("line_item_f1_strict") is not None:  # side by side, same row
+        note = f"strict-qty (old) {h['line_item_f1_strict']} {note}".strip()
     v = h.get(key) if h else None
     if v is None:
         return _row(gate, f">= {thr}", None, None, note or f"no {key} on {name} (set missing or no GT)")
@@ -51,8 +53,8 @@ def evaluate(run: Path) -> list[dict]:
     else:
         rows.append(_row("Size INT8 ONNX + tokenizer", "<= 15 MB", None, None, "export_report.json missing"))
     rows.append(_metric(m, "test_real", "macro_f1_4_fields", 0.90, "Macro-F1 CORD+SROIE (4 fields)"))
-    rows.append(_metric(m, "test_cord", "line_item_f1", 0.85, "Line-Item F1 on CORD items (real)"))
-    rows.append(_metric(m, "test_synth_unseen", "line_item_f1", 0.85, "Line-Item F1 on synthetic dev, UNSEEN products"))
+    rows.append(_metric(m, "test_cord", "line_item_f1", 0.85, "Line-Item F1 on CORD items (real, qty normalised)"))
+    rows.append(_metric(m, "test_synth_unseen", "line_item_f1", 0.85, "Line-Item F1 on synthetic dev, UNSEEN products (qty normalised)"))
     rows.append(_metric(m, "test_synth_unseen", "two_row_grouping_f1", 0.85,
                         "2-Row grouping F1 (synthetic dev, unseen products)", "(synthetic is the only 2-row GT)"))
     if "test_pine_real" in m.get("test", {}):

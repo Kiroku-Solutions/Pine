@@ -50,7 +50,8 @@ class Cfg:
     batch_size: int = 32
     lr: float = 5e-4
     vocab_size: int = 8192
-    real_repeat: int = 3
+    real_repeat: int = 10         # CORD train docs xN (real data weight; was 3)
+    sroie_repeat: int = 3         # SROIE train docs xN
     max_real: int = 0
     device: str | None = None
     log_every: int = 200
@@ -240,7 +241,7 @@ def stage_train(cfg: Cfg) -> None:
              "--real-dirs", proc / "cord", proc / "sroie", "--splits", cfg.splits_path,
              "--tokenizer", cfg.run_dir / "tokenizer.json", "--out", cfg.run_dir, "--config", cfg.config,
              "--epochs", cfg.epochs, "--batch-size", cfg.batch_size, "--lr", cfg.lr, "--patience", cfg.patience,
-             "--real-repeat", cfg.real_repeat, "--log-every", cfg.log_every)
+             "--real-repeat", cfg.real_repeat, "--sroie-repeat", cfg.sroie_repeat, "--log-every", cfg.log_every)
     if cfg.max_real:
         cmd += ["--max-real", cfg.max_real]
     if cfg.device:
@@ -312,14 +313,14 @@ def main() -> None:
     ap.add_argument("--no-pip", action="store_true")
     ap.add_argument("--skip-download", action="store_true")
     for k, t in (("n_train", int), ("n_dev", int), ("epochs", int), ("patience", int), ("batch_size", int),
-                 ("vocab_size", int), ("real_repeat", int), ("max_real", int), ("log_every", int)):
+                 ("vocab_size", int), ("real_repeat", int), ("sroie_repeat", int), ("max_real", int), ("log_every", int)):
         ap.add_argument("--" + k.replace("_", "-"), type=t, default=getattr(Cfg, k))
     ap.add_argument("--min-agree", type=float, default=0.9)
     ap.add_argument("--config", default="full4")
     ap.add_argument("--device")
     a = ap.parse_args()
     cfg = Cfg(repo=a.repo, out=a.out, n_train=a.n_train, n_dev=a.n_dev, epochs=a.epochs, patience=a.patience,
-              batch_size=a.batch_size, vocab_size=a.vocab_size, real_repeat=a.real_repeat, max_real=a.max_real,
+              batch_size=a.batch_size, vocab_size=a.vocab_size, real_repeat=a.real_repeat, sroie_repeat=a.sroie_repeat, max_real=a.max_real,
               log_every=a.log_every, config=a.config, device=a.device, skip_download=a.skip_download, min_agree=a.min_agree)
     t0 = time.time()
     try:

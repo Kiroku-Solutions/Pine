@@ -81,7 +81,7 @@ def build_sets(a) -> dict[str, list[dict]]:
             for doc in load_dir(Path(d), a.max_real):
                 s = where.get(doc["id"])
                 if s == "train":
-                    sets["train"] += [doc] * a.real_repeat
+                    sets["train"] += [doc] * (a.sroie_repeat if doc.get("source") == "sroie" else a.real_repeat)
                 elif s == "val":
                     sets["dev"].append(doc)
                 elif s == "test":
@@ -107,6 +107,12 @@ def atomic_save(obj, path: Path):
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(obj, tmp)
     tmp.replace(path)
+
+
+def node_loss(node, y, class_weight):
+    """Node CE; targets == -100 (item-like amounts of docs without line-item labels, see features.derive_targets) are
+    ignored: they contribute neither loss nor gradient."""
+    return F.cross_entropy(node.float().transpose(1, 2), y, weight=class_weight, ignore_index=-100)
 
 
 # ---------------------------------------------------------------- inference / eval
@@ -158,7 +164,8 @@ def headline(rep: dict) -> dict:
     x = rep["extended"]
     return {"macro_f1_4_fields": _first(rep, "macro_f1_4_fields"),
             "macro_f1_supported": _first(rep, "macro_f1_supported"),
-            "line_item_f1": x["line_item_f1"]["f1"], "two_row_grouping_f1": x["two_row_grouping_f1"]["f1"],
+            "line_item_f1": x["line_item_f1"]["f1"], "line_item_f1_strict": x["line_item_f1_strict"]["f1"],
+            "two_row_grouping_f1": x["two_row_grouping_f1"]["f1"],
             "accounting_reconciliation_rate": x["accounting_reconciliation_rate"]["rate"],
             "brier": x["brier_score"]["value"], "ece": x["ece_10bin"], "n_docs": rep["n_docs"]}
 
@@ -174,7 +181,8 @@ def node_macro_f1(model, feats, device):
     conf = np.zeros((len(NODE_LABELS), len(NODE_LABELS)), dtype=np.int64)
     for f, (node, _) in zip(feats, outs):
         for t, p in zip(f["node_y"], node.argmax(-1)):
-            conf[t, p] += 1
+            if t >= 0:  # -100 = ignored target
+                conf[t, p] += 1
     f1s = {}
     for c, name in enumerate(NODE_LABELS):
         tp, fp, fn = conf[c, c], conf[:, c].sum() - conf[c, c], conf[c, :].sum() - conf[c, c]
@@ -216,7 +224,8 @@ def main():
     ap.add_argument("--real-dirs", nargs="*", default=[])
     ap.add_argument("--splits", default=str(HERE.parent / "splits.json"))
     ap.add_argument("--max-real", type=int, default=0, help="use only the first N docs of each real dir (smoke tests)")
-    ap.add_argument("--real-repeat", type=int, default=3, help="oversample real train docs xN")
+    ap.add_argument("--real-repeat", type=int, default=10, help="oversample CORD train docs xN")
+    ap.add_argument("--sroie-repeat", type=int, default=3, help="oversample SROIE train docs xN")
     ap.add_argument("--pine-real-dir")
     ap.add_argument("--pine-real-manifest")
     ap.add_argument("--tokenizer", required=True)
@@ -295,7 +304,7 @@ def main():
             b = {k: v.to(dev) for k, v in collate([feats["train"][i] for i in perm[s:s + a.batch_size]]).items()}
             with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
                 node, link = model(b["subword_ids"], b["char_ids"], b["morph"], b["bboxes"], b["attention_mask"])
-            loss = F.cross_entropy(node.float().transpose(1, 2), b["node_y"], weight=cw, ignore_index=-100)
+            loss = node_loss(node, b["node_y"], cw)
             if (b["link_y"] != -100).any():
                 loss = loss + F.cross_entropy(link.float().transpose(1, 2), b["link_y"], ignore_index=-100)
             opt.zero_grad(set_to_none=True)
@@ -316,7 +325,7 @@ def main():
         hist.append({"epoch": ep + 1, "train_loss": round(tl / steps_per_epoch, 4), "dev": h, "dev_score": round(sc, 4)})
         hist[-1]["seconds"] = round(time.time() - t1, 1)
         print(f"ep {ep + 1}/{a.epochs} loss {tl / steps_per_epoch:.4f} dev_score {sc:.4f} "
-              f"macroF1 {h['macro_f1_4_fields']} LI-F1 {h['line_item_f1']} ({time.time() - t1:.0f}s)", flush=True)
+              f"macroF1 {h['macro_f1_4_fields']} LI-F1 {h['line_item_f1']} (strict {h['line_item_f1_strict']}) ({time.time() - t1:.0f}s)", flush=True)
         if sc > best:
             best, bad = sc, 0
             atomic_save({"config": cfg.to_dict(), "state_dict": model.state_dict(), "epoch": ep + 1,

@@ -11,12 +11,19 @@ Additive extensions (older consumers ignore them; words/labels/ground_truth are 
   doc["sub_total"]  : {subtotal, tax, discount, service, other_service, ...}    from gt_parse["sub_total"]
   word["item_id"]   : index into line_items, on every word of a menu.* line (absent elsewhere)
   n_rows            : number of visual rows the item's words span (2 = name and price on separate rows)
+  word["cord_field"]: CORD source field of every menu.* word: nm, cnt, unitprice, price, sub_nm, sub_cnt, sub_price,
+                      sub_unitprice, num, discountprice, etc, itemsubtotal, vatyn (absent on non-menu words)
+  line_items[i]["qty_num"]  : digits of the GT qty ('x2', '2 x', '1X' -> '2', '2', '1'); raw 'qty' is kept
+  line_items[i]["modifiers"]: texts of the item's menu.sub.nm lines (modifiers are NOT items and never add a price)
+  Only ITEM_KEYS words (nm/cnt/unitprice/price) carry item_id; sub/num/discountprice/... words do not, so their
+  amounts cannot merge into the parent item.
 """
 from __future__ import annotations
 
 import argparse
 import io
 import json
+import re
 from pathlib import Path
 
 from common import DATA, PROCESSED, bio, make_doc, quad_to_box, sha256_bytes, write_doc
@@ -43,6 +50,19 @@ def _gt_value(gt_parse: dict, *paths):
 ITEM_KEYS = ("nm", "cnt", "unitprice", "price")
 SUB_TOTAL_MAP = {"subtotal_price": "subtotal", "tax_price": "tax", "discount_price": "discount",
                  "service_price": "service", "othersvc_price": "other_service"}
+
+
+def field_of(category: str | None) -> str | None:
+    """'menu.sub.nm' -> 'sub_nm', 'menu.price' -> 'price'; None for non-menu categories."""
+    if not category or not category.startswith("menu."):
+        return None
+    return category[5:].replace(".", "_")
+
+
+def qty_digits(q) -> str | None:
+    """Digits of a CORD qty string: 'x2' -> '2', '2 x' -> '2', '1X' -> '1', bare 'x' -> None."""
+    m = re.search(r"\d+(?:[.,]\d+)?", q or "")
+    return m.group(0) if m else None
 
 
 def _first(v):
@@ -72,13 +92,22 @@ def extract_menu_and_subtotal(ground_truth: dict, words: list[dict], word_cats: 
     for m in _as_list(parse.get("menu")):
         items.append({"name": _first(m.get("nm")), "qty": _first(m.get("cnt")),
                       "unit_price": _first(m.get("unitprice")), "price": _first(m.get("price")),
-                      "kind": "product", "n_rows": None})
+                      "kind": "product", "n_rows": None, "qty_num": qty_digits(_first(m.get("cnt"))),
+                      "modifiers": []})
     # walk the annotated lines: a repeated item key starts a new item
-    cur, seen, last_line = -1, set(), None
+    cur, seen, last_line, mod_line = -1, set(), None, None
     for w, (line_no, cat) in zip(words, word_cats):
         if not cat or not cat.startswith("menu."):
             continue
         key = cat[5:]
+        if key not in ITEM_KEYS:  # sub.*/num/discountprice/...: never an item word, never merged into the parent
+            if key == "sub.nm" and 0 <= cur < len(items):
+                if line_no == mod_line and items[cur]["modifiers"]:
+                    items[cur]["modifiers"][-1] += " " + w["text"]
+                else:
+                    items[cur]["modifiers"].append(w["text"])
+                mod_line = line_no
+            continue
         if line_no != last_line:  # decide once per annotated line, not per word
             last_line = line_no
             if cur < 0 or (key in ITEM_KEYS and key in seen):
@@ -113,7 +142,10 @@ def convert_record(ground_truth: dict, doc_id: str, image_rel: str, width: int, 
             if field and not w.get("is_key", False):
                 label = bio(field, n_in_field)
                 n_in_field += 1
-            words.append({"text": text, "box": quad_to_box(w["quad"]), "label": label})
+            word = {"text": text, "box": quad_to_box(w["quad"]), "label": label}
+            if field_of(line.get("category")):
+                word["cord_field"] = field_of(line["category"])
+            words.append(word)
             word_cats.append((line_no, line.get("category")))
     parse = ground_truth.get("gt_parse", {})
     gt = {
