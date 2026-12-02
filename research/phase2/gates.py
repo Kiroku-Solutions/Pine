@@ -74,14 +74,15 @@ def evaluate(run: Path) -> list[dict]:
     rows.append(_metric(m, "test_cord", "macro_f1_4_fields", 0.90, "Macro-F1 CORD real (thermal receipts)"))
     rows.append(_metric(m, "test_cord", "line_item_f1", 0.85, "Line-Item F1 CORD real (qty normalised)"))
     # --- the two families are gated separately and neither may be traded for the other
-    for fam, tag in (("receipt", "THERMAL RECEIPT"), ("invoice", "A4 INVOICE")):
+    for fam, tag, li_thr in (("receipt", "THERMAL RECEIPT", 0.85), ("invoice", "A4 INVOICE", 0.85),
+                             ("pharmacy_below", "PHARMACY (name row below the numbers)", 0.90)):
         name = f"test_synth_unseen_{fam}"
         note = "synthetic dev, UNSEEN products, no OCR dropout"
-        rows.append(_metric(m, name, "line_item_f1", 0.85, f"Line-Item F1 {tag} synthetic dev", note))
+        rows.append(_metric(m, name, "line_item_f1", li_thr, f"Line-Item F1 {tag} synthetic dev", note))
         rows.append(_metric(m, name, "macro_f1_4_fields", 0.90, f"Macro-F1 {tag} synthetic dev", note))
         rows.append(_metric(m, name, "two_row_grouping_f1", 0.85, f"2-Row grouping F1 {tag} synthetic dev", note))
     # --- OCR dropout docs: the GT stays complete, so F1 is bounded by the ceiling; gate on 85% of that bound
-    for fam, tag in (("invoice", "A4 INVOICE"), ("receipt", "THERMAL RECEIPT")):
+    for fam, tag in (("invoice", "A4 INVOICE"), ("receipt", "THERMAL RECEIPT"), ("pharmacy_below", "PHARMACY")):
         name = f"test_synth_unseen_{fam}_all"
         h = _cal(m, name)
         c = h.get("ocr_recall_ceiling") if h else None
@@ -97,6 +98,8 @@ def evaluate(run: Path) -> list[dict]:
     rows.append(_regress(m, "test_cord", "line_item_f1", "No regression: CORD Line-Item F1 vs previous run"))
     rows.append(_regress(m, "test_synth_unseen_receipt", "line_item_f1",
                          "No regression: synthetic unseen receipt Line-Item F1 vs previous run"))
+    rows.append(_metric(m, "test_synth_unseen_invoice", "line_item_f1", 0.95,
+                        "No regression: synthetic unseen invoice Line-Item F1 (fixed floor)"))
     if "test_pine_real" in m.get("test", {}):
         rows.append(_metric(m, "test_pine_real", "macro_f1_4_fields", 0.90, "Macro-F1 test_pine_real"))
     else:

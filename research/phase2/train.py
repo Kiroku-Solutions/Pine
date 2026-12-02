@@ -117,8 +117,13 @@ def add_family_sets(sets: dict, feats: dict) -> None:
     earlier runs and with the gates); *_all keeps the dropout docs (the evaluator then penalises missing boxes; the
     headline carries `ocr_recall_ceiling`, the recall no model can exceed)."""
     base, fb = sets.get("test_synth_unseen", []), feats.get("test_synth_unseen", [])
-    for fam in ("receipt", "invoice"):
-        idx = [i for i, d in enumerate(base) if d.get("layout") == fam]
+    def family(d):  # the pharmacy 'values-then-name' ticket is a thermal receipt but gated on its own row
+        if d.get("item_layout") == "below":
+            return "pharmacy_below"
+        return d.get("layout")
+
+    for fam in ("receipt", "invoice", "pharmacy_below"):
+        idx = [i for i, d in enumerate(base) if family(d) == fam]
         nod = [i for i in idx if base[i].get("ocr", {}).get("n_dropped", 0) == 0]
         for suffix, sel in (("", nod), ("_all", idx)):
             sets[f"test_synth_unseen_{fam}{suffix}"] = [base[i] for i in sel]
@@ -383,7 +388,8 @@ def main():
               "train_seconds_this_run": round(time.time() - t_train, 1),
               "set_sizes": {k: len(v) for k, v in sets.items()}, "calibration": cal, "test": {}}
     for name in ("test_synth", "test_synth_unseen", "test_synth_unseen_receipt", "test_synth_unseen_invoice",
-                 "test_synth_unseen_receipt_all", "test_synth_unseen_invoice_all", "test_real", "test_cord",
+                 "test_synth_unseen_pharmacy_below", "test_synth_unseen_receipt_all", "test_synth_unseen_invoice_all",
+                 "test_synth_unseen_pharmacy_below_all", "test_real", "test_cord",
                  "test_sroie", "test_pine_real"):
         if sets.get(name):
             report["test"][name] = {"uncalibrated": headline(full_eval(model, sets[name], feats[name], dev, 1.0)),
