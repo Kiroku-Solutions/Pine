@@ -21,20 +21,38 @@ def _cal(m: dict, name: str) -> dict | None:
     return r["calibrated"] if r else None
 
 
-def _row(gate: str, threshold: str, value, ok: bool | None, note: str = "") -> dict:
+# Numbers of the previous (receipt-only generator) run that the new run must not regress from by more than 1 point.
+PREVIOUS = {("test_cord", "macro_f1_4_fields"): 0.955, ("test_cord", "line_item_f1"): 0.796,
+            ("test_synth_unseen_receipt", "line_item_f1"): 0.930}
+REGRESS_TOL = 0.01
+
+
+def _row(gate: str, threshold: str, value, ok: bool | None, note: str = "", previous=None) -> dict:
     status = NA if ok is None else (PASS if ok else FAIL)
     return {"gate": gate, "threshold": threshold, "value": "-" if value is None else value, "status": status,
-            "note": note}
+            "note": note, "previous": "-" if previous is None else previous}
 
 
 def _metric(m: dict, name: str, key: str, thr: float, gate: str, note: str = "") -> dict:
     h = _cal(m, name)
+    prev = PREVIOUS.get((name, key))
     if h and key == "line_item_f1" and h.get("line_item_f1_strict") is not None:  # side by side, same row
         note = f"strict-qty (old) {h['line_item_f1_strict']} {note}".strip()
     v = h.get(key) if h else None
     if v is None:
-        return _row(gate, f">= {thr}", None, None, note or f"no {key} on {name} (set missing or no GT)")
-    return _row(gate, f">= {thr}", round(v, 4), v >= thr, f"{name}, n_docs={h.get('n_docs')} {note}".strip())
+        return _row(gate, f">= {thr}", None, None, note or f"no {key} on {name} (set missing or no GT)", prev)
+    return _row(gate, f">= {thr}", round(v, 4), v >= thr, f"{name}, n_docs={h.get('n_docs')} {note}".strip(), prev)
+
+
+def _regress(m: dict, name: str, key: str, gate: str) -> dict:
+    """FAIL when the thermal-receipt metric is worse than the previous run by more than 1 point."""
+    prev = PREVIOUS[(name, key)]
+    h = _cal(m, name)
+    v = h.get(key) if h else None
+    thr = round(prev - REGRESS_TOL, 4)
+    if v is None:
+        return _row(gate, f">= {thr}", None, None, f"no {key} on {name}", prev)
+    return _row(gate, f">= {thr}", round(v, 4), v >= thr, f"{name}: previous run {prev}, delta {v - prev:+.4f}", prev)
 
 
 def evaluate(run: Path) -> list[dict]:
@@ -52,11 +70,33 @@ def evaluate(run: Path) -> list[dict]:
                          bool(p["fp32_ok"] and p["int8_ok"])))
     else:
         rows.append(_row("Size INT8 ONNX + tokenizer", "<= 15 MB", None, None, "export_report.json missing"))
-    rows.append(_metric(m, "test_real", "macro_f1_4_fields", 0.90, "Macro-F1 CORD+SROIE (4 fields)"))
-    rows.append(_metric(m, "test_cord", "line_item_f1", 0.85, "Line-Item F1 on CORD items (real, qty normalised)"))
-    rows.append(_metric(m, "test_synth_unseen", "line_item_f1", 0.85, "Line-Item F1 on synthetic dev, UNSEEN products (qty normalised)"))
-    rows.append(_metric(m, "test_synth_unseen", "two_row_grouping_f1", 0.85,
-                        "2-Row grouping F1 (synthetic dev, unseen products)", "(synthetic is the only 2-row GT)"))
+    rows.append(_metric(m, "test_real", "macro_f1_4_fields", 0.90, "Macro-F1 CORD+SROIE real (4 fields)"))
+    rows.append(_metric(m, "test_cord", "macro_f1_4_fields", 0.90, "Macro-F1 CORD real (thermal receipts)"))
+    rows.append(_metric(m, "test_cord", "line_item_f1", 0.85, "Line-Item F1 CORD real (qty normalised)"))
+    # --- the two families are gated separately and neither may be traded for the other
+    for fam, tag in (("receipt", "THERMAL RECEIPT"), ("invoice", "A4 INVOICE")):
+        name = f"test_synth_unseen_{fam}"
+        note = "synthetic dev, UNSEEN products, no OCR dropout"
+        rows.append(_metric(m, name, "line_item_f1", 0.85, f"Line-Item F1 {tag} synthetic dev", note))
+        rows.append(_metric(m, name, "macro_f1_4_fields", 0.90, f"Macro-F1 {tag} synthetic dev", note))
+        rows.append(_metric(m, name, "two_row_grouping_f1", 0.85, f"2-Row grouping F1 {tag} synthetic dev", note))
+    # --- OCR dropout docs: the GT stays complete, so F1 is bounded by the ceiling; gate on 85% of that bound
+    for fam, tag in (("invoice", "A4 INVOICE"), ("receipt", "THERMAL RECEIPT")):
+        name = f"test_synth_unseen_{fam}_all"
+        h = _cal(m, name)
+        c = h.get("ocr_recall_ceiling") if h else None
+        v = h.get("line_item_f1") if h else None
+        if v is None or c is None:
+            rows.append(_row(f"Line-Item F1 {tag} incl. OCR-dropout docs", ">= 0.85 x ceiling bound", None, None, f"no {name}"))
+        else:
+            bound = 2 * c / (1 + c)  # best F1 at precision 1 and recall = ceiling
+            rows.append(_row(f"Line-Item F1 {tag} incl. OCR-dropout docs", f">= {0.85 * bound:.3f} (0.85 x bound {bound:.3f})",
+                             round(v, 4), v >= 0.85 * bound, f"{name}, n_docs={h.get('n_docs')}, ocr_recall_ceiling={c}"))
+    # --- no regression on thermal receipts vs the previous (receipt-only) model, tolerance 1 point
+    rows.append(_regress(m, "test_cord", "macro_f1_4_fields", "No regression: CORD Macro-F1 vs previous run"))
+    rows.append(_regress(m, "test_cord", "line_item_f1", "No regression: CORD Line-Item F1 vs previous run"))
+    rows.append(_regress(m, "test_synth_unseen_receipt", "line_item_f1",
+                         "No regression: synthetic unseen receipt Line-Item F1 vs previous run"))
     if "test_pine_real" in m.get("test", {}):
         rows.append(_metric(m, "test_pine_real", "macro_f1_4_fields", 0.90, "Macro-F1 test_pine_real"))
     else:
@@ -69,9 +109,9 @@ def evaluate(run: Path) -> list[dict]:
 
 def print_table(rows: list[dict]) -> None:
     w = max(len(r["gate"]) for r in rows)
-    print(f"{'GATE':<{w}}  {'THRESHOLD':<20} {'VALUE':<16} STATUS")
+    print(f"{'GATE':<{w}}  {'THRESHOLD':<28} {'VALUE':<14} {'PREVIOUS':<9} STATUS")
     for r in rows:
-        print(f"{r['gate']:<{w}}  {r['threshold']:<20} {str(r['value']):<16} {r['status']}")
+        print(f"{r['gate']:<{w}}  {r['threshold']:<28} {str(r['value']):<14} {str(r.get('previous', '-')):<9} {r['status']}")
         if r["note"]:
             print(f"{'':<{w}}    {r['note']}")
     n_fail = sum(r["status"] == FAIL for r in rows)

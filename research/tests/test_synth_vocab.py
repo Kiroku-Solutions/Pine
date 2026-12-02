@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import synth_receipts as sr  # noqa: E402
 
 SCHEMA = {"id", "source", "locale", "lang", "image", "image_sha256", "width", "height", "noise", "words",
-          "ground_truth", "fields_available", "line_items", "sub_total", "accounting"}
+          "ground_truth", "fields_available", "line_items", "sub_total", "accounting", "layout", "ocr"}
 
 
 def norm(name: str) -> str:
@@ -95,7 +95,7 @@ def test_dev_vocab_is_exactly_the_configured_fraction():
 
 
 def test_two_row_items_still_present_and_wrapping_layouts():
-    docs = [sr.generate(i, 4, 0.0) for i in range(600)]
+    docs = [sr.generate(i, 4, 0.0, layouts="receipt") for i in range(600)]
     ec_two = [it for d in docs if d["locale"] == "EC" for it in d["line_items"] if it["n_rows"] == 2
               and it["unit_price"] and re.fullmatch(r"\d+\.\d{4}", it["unit_price"])]
     assert ec_two, "SRI 2-row items missing"
@@ -109,7 +109,7 @@ def test_two_row_items_still_present_and_wrapping_layouts():
 
 
 def test_layout_variety_qty_position_unit_column_weight_discount_distractors():
-    docs = [sr.generate(i, 6, 0.0) for i in range(800)]
+    docs = [sr.generate(i, 6, 0.0, layouts="receipt") for i in range(800)]  # receipt-strip layout variety
     qty_after = unit_absent = weight = no_qty = 0
     for d in docs:
         by_item = {}
@@ -150,7 +150,7 @@ def test_names_have_mixed_case_digits_percent_abbrev_and_codes():
 
 def test_hard_mode_is_harder_than_default():
     def stats(hard):
-        docs = [sr.generate(i, 9, 0.2, hard=hard) for i in range(300)]
+        docs = [sr.generate(i, 9, 0.2, hard=hard, layouts="receipt", ocr="off") for i in range(300)]  # receipt strip
         return (sum(len(d["words"]) for d in docs) / len(docs),
                 sum(it["n_rows"] >= 2 for d in docs for it in d["line_items"]) / len(docs), docs[0]["noise"])
     (w0, r0, n0), (w1, r1, n1) = stats(False), stats(True)

@@ -44,6 +44,7 @@ class Cfg:
     branch: str = GIT_BRANCH
     n_train: int = 60000          # synthetic docs, train vocabulary (3 chunks: noise .2 / .4 / .5+hard)
     n_dev: int = 3000             # synthetic docs, UNSEEN-vocabulary (split in dev / test_synth_unseen)
+    layouts: str = "mixed"        # synth layout mix: default 45% invoice / 45% thermal receipt / 10% OCR-style receipt
     config: str = "full4"
     epochs: int = 15
     patience: int = 4
@@ -205,7 +206,9 @@ def stage_data(cfg: Cfg) -> None:
 
 
 def stage_synth(cfg: Cfg) -> None:
-    """Synthetic data v2: train vocabulary (3 noise levels, one hard) + dev docs from a DISJOINT product vocabulary."""
+    """Synthetic data v3: train vocabulary (3 noise levels, one hard) + dev docs from a DISJOINT product vocabulary.
+    Every chunk uses the layout mix `cfg.layouts` (default mixed: ~45% A4 invoice/table pages, ~45% thermal receipts and
+    ~10% OCR-style photographed receipts) with probabilistic OCR-style output (phrase boxes, dropout, photo geometry)."""
     sy = cfg.research / "scripts" / "synth_receipts.py"
     third = cfg.n_train // 3
     half = cfg.n_dev // 2
@@ -213,15 +216,32 @@ def stage_synth(cfg: Cfg) -> None:
             (cfg.synth_train, 2, cfg.n_train - 2 * third, 0.5, True, "train"),
             (cfg.synth_dev, 100, half, 0.3, False, "dev"), (cfg.synth_dev, 101, cfg.n_dev - half, 0.4, True, "dev")]
     for out, seed, n, noise, hard, split in plan:
-        have = len(list((out / "labels").glob(f"synth_{seed}_*.json"))) if (out / "labels").is_dir() else 0
-        if have == n:
+        lab = out / "labels"
+        marker = out / f".synth_{seed}.json"
+        spec = {"n": n, "noise": noise, "hard": hard, "split": split, "layouts": cfg.layouts, "gen": "v3-invoice"}
+        have = len(list(lab.glob(f"synth_{seed}_*.json"))) if lab.is_dir() else 0
+        if have == n and marker.exists() and json.loads(marker.read_text(encoding="utf-8")) == spec:
             print(f"[skip] synth seed {seed}: {n} docs already there", flush=True)
             continue
-        run(py(sy, "--n", n, "--seed", seed, "--noise", noise, "--vocab-split", split, "--out", out,
-               "--progress-every", 5000, *(["--hard"] if hard else [])), f"synth {split} seed {seed} n={n}")
+        for f in (lab.glob(f"synth_{seed}_*.json") if lab.is_dir() else []):  # stale docs of another generator/mix
+            f.unlink()
+        run(py(sy, "--n", n, "--seed", seed, "--noise", noise, "--vocab-split", split, "--layouts", cfg.layouts,
+               "--out", out, "--progress-every", 5000, *(["--hard"] if hard else [])), f"synth {split} seed {seed} n={n}")
+        marker.write_text(json.dumps(spec), encoding="utf-8")
     for d, want in ((cfg.synth_train, cfg.n_train), (cfg.synth_dev, cfg.n_dev)):
         if _count(d) != want:
             raise StepFailed(f"{d}: expected {want} docs, found {_count(d)} (stale files from another run?)")
+    # report the realised mix so a wrong generator version cannot go unnoticed
+    cnt = {"receipt": 0, "invoice": 0, "receipt_ocr_style": 0}
+    for d in (cfg.synth_train, cfg.synth_dev):
+        for f in list((d / "labels").glob("*.json"))[::20]:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+            lay = doc.get("layout")
+            if lay not in ("receipt", "invoice"):
+                raise StepFailed(f"{f.name}: no 'layout' key: stale docs from the pre-invoice generator")
+            cnt["receipt_ocr_style" if lay == "receipt" and doc["ocr"]["on"] else lay] += 1
+    tot = sum(cnt.values())
+    print("synth mix (1/20 sample): " + ", ".join(f"{k} {v / tot:.0%}" for k, v in cnt.items()), flush=True)
 
 
 def stage_tokenizer(cfg: Cfg) -> Path:
@@ -316,12 +336,13 @@ def main() -> None:
                  ("vocab_size", int), ("real_repeat", int), ("sroie_repeat", int), ("max_real", int), ("log_every", int)):
         ap.add_argument("--" + k.replace("_", "-"), type=t, default=getattr(Cfg, k))
     ap.add_argument("--min-agree", type=float, default=0.9)
+    ap.add_argument("--layouts", default="mixed", help="synth layout mix: receipt | invoice | mixed")
     ap.add_argument("--config", default="full4")
     ap.add_argument("--device")
     a = ap.parse_args()
     cfg = Cfg(repo=a.repo, out=a.out, n_train=a.n_train, n_dev=a.n_dev, epochs=a.epochs, patience=a.patience,
               batch_size=a.batch_size, vocab_size=a.vocab_size, real_repeat=a.real_repeat, sroie_repeat=a.sroie_repeat, max_real=a.max_real,
-              log_every=a.log_every, config=a.config, device=a.device, skip_download=a.skip_download, min_agree=a.min_agree)
+              log_every=a.log_every, layouts=a.layouts, config=a.config, device=a.device, skip_download=a.skip_download, min_agree=a.min_agree)
     t0 = time.time()
     try:
         zp = None

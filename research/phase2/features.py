@@ -56,7 +56,7 @@ _RE = {
     "date": re.compile(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}"),
     "time": re.compile(r"^\d{1,2}:\d{2}(:\d{2})?"),
     "sku": re.compile(r"^\d{5,}$"),
-    "num": re.compile(r"^[\d.,\-$]+$"),
+    "num": re.compile(r"^[\d.,\-$£€]+$"),
     "sep_end": re.compile(r"\d[.,]$"),
     "glue": re.compile(r"^(?P<a>.*[A-Za-z][^\d]*?)(?P<n>[.,]?\d[\d.,]*)$"),  # 'JABON13.1923' (OCR glued word+amount)
 }
@@ -64,7 +64,7 @@ _RE = {
 
 def numlike(t: str) -> bool:
     """Mostly digits/separators (tolerates one O/I-for-digit OCR slip such as '4O.8986')."""
-    return (len(t) > 0 and any(c.isdigit() for c in t) and all(c.isdigit() or c in ".,-$OoIl" for c in t))
+    return (len(t) > 0 and any(c.isdigit() for c in t) and all(c.isdigit() or c in ".,-$£€OoIl" for c in t))
 
 
 def fix_digits(t: str) -> str:
@@ -209,6 +209,8 @@ def derive_targets(doc: dict) -> tuple[list[int], list[int]]:
         b = w.get("label", "O")
         if b != "O":
             lab[i] = b[2:]
+        elif "role" in w:  # explicit role (synthetic invoices): no text/row heuristics for this word
+            lab[i] = w["role"]
         elif w.get("cord_field"):
             lab[i] = _cord_role(w)
         elif w.get("item_id") is not None and w["item_id"] >= 0:
@@ -227,7 +229,7 @@ def derive_targets(doc: dict) -> tuple[list[int], list[int]]:
         if role:
             for i in members:
                 t = words[i]["text"]
-                if lab[i] == "O" and not words[i].get("cord_field") and _RE["num"].match(t) and any(c.isdigit() for c in t) and not _RE["pct"].match(t):
+                if lab[i] == "O" and "role" not in words[i] and not words[i].get("cord_field") and _RE["num"].match(t) and any(c.isdigit() for c in t) and not _RE["pct"].match(t):
                     lab[i] = role
     if doc.get("line_items") is None:  # no line-item annotation (SROIE): item-row amounts are unlabelled, not negatives -> loss ignores them
         for i, w in enumerate(words):

@@ -47,7 +47,7 @@ def test_reconciliation_closes_by_construction_all_locales():
 
 def test_ecuador_sri_two_row_four_decimals():
     for i in range(200):
-        d = sr.generate(i, 5, 0.0)
+        d = sr.generate(i, 5, 0.0, layouts="receipt")
         if d["locale"] == "EC" and any(it["n_rows"] == 2 for it in d["line_items"]):
             it = d["line_items"][0]
             assert it["n_rows"] == 2 and re.fullmatch(r"\d+\.\d{4}", it["unit_price"])

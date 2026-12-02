@@ -103,6 +103,28 @@ def featurize(docs: list[dict], tok, name: str, every: int = 5000) -> list[dict]
     return out
 
 
+def _ceiling(docs: list[dict]):
+    """Upper bound of line-item recall given the boxes the synthetic OCR dropped (None if no doc carries OCR info)."""
+    docs = [d for d in docs if "ocr" in d and d.get("line_items")]
+    n = sum(len(d["line_items"]) for d in docs)
+    if not n:
+        return None
+    return round(sum(d["ocr"].get("items_recoverable", len(d["line_items"])) for d in docs) / n, 4)
+
+
+def add_family_sets(sets: dict, feats: dict) -> None:
+    """Split test_synth_unseen by layout family. *_receipt / *_invoice = documents WITHOUT OCR dropout (comparable with
+    earlier runs and with the gates); *_all keeps the dropout docs (the evaluator then penalises missing boxes; the
+    headline carries `ocr_recall_ceiling`, the recall no model can exceed)."""
+    base, fb = sets.get("test_synth_unseen", []), feats.get("test_synth_unseen", [])
+    for fam in ("receipt", "invoice"):
+        idx = [i for i, d in enumerate(base) if d.get("layout") == fam]
+        nod = [i for i in idx if base[i].get("ocr", {}).get("n_dropped", 0) == 0]
+        for suffix, sel in (("", nod), ("_all", idx)):
+            sets[f"test_synth_unseen_{fam}{suffix}"] = [base[i] for i in sel]
+            feats[f"test_synth_unseen_{fam}{suffix}"] = [fb[i] for i in sel]
+
+
 def atomic_save(obj, path: Path):
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(obj, tmp)
@@ -266,6 +288,7 @@ def main():
     t0 = time.time()
     print({k: len(v) for k, v in sets.items()}, flush=True)
     feats = {k: featurize(v, tok, k) for k, v in sets.items()}
+    add_family_sets(sets, feats)
     print("features done in", f"{time.time() - t0:.1f}s", flush=True)
     if not sets["train"] or not sets["dev"]:
         sys.exit("need train and dev docs")
@@ -359,10 +382,14 @@ def main():
               "best_epoch": state["epoch"], "history": hist,
               "train_seconds_this_run": round(time.time() - t_train, 1),
               "set_sizes": {k: len(v) for k, v in sets.items()}, "calibration": cal, "test": {}}
-    for name in ("test_synth", "test_synth_unseen", "test_real", "test_cord", "test_sroie", "test_pine_real"):
-        if sets[name]:
+    for name in ("test_synth", "test_synth_unseen", "test_synth_unseen_receipt", "test_synth_unseen_invoice",
+                 "test_synth_unseen_receipt_all", "test_synth_unseen_invoice_all", "test_real", "test_cord",
+                 "test_sroie", "test_pine_real"):
+        if sets.get(name):
             report["test"][name] = {"uncalibrated": headline(full_eval(model, sets[name], feats[name], dev, 1.0)),
                                     "calibrated": headline(full_eval(model, sets[name], feats[name], dev, cal["node_temperature"]))}
+            for k in ("uncalibrated", "calibrated"):
+                report["test"][name][k]["ocr_recall_ceiling"] = _ceiling(sets[name])
     (a.out / "metrics.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(json.dumps(report["test"], indent=1))
     print("gates: run phase2/gates.py (macroF1>=0.90 test_real, LI-F1>=0.85 test_cord + test_synth_unseen, "

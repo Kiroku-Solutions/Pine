@@ -11,6 +11,14 @@ Accounting identity (exact, by construction, Decimal arithmetic):
   (item-level discount lines are line items with kind="discount" and a negative price_num)
 
 Deterministic: doc i depends only on (seed, i, noise, hard, vocab_split, split_seed), never on --n.
+Layout families: 'receipt' (narrow thermal strip, above) and 'invoice' (A4-like / wide table pages: company header,
+Bill To / Ship To / meta blocks, a header+columns TABLE in varied orders, right-aligned totals block, terms footer,
+signature scribbles, Ecuador-style FACTURA with RUC lines). `generate(layouts=...)`: receipt | invoice | mixed (default,
+INVOICE_SHARE of the docs are invoices). Both families can be rendered "OCR-style" (see `_ocr_style`): phrase-level boxes,
+truncated words, merged neighbours, token DROPOUT (recall 60-95%), phone-photo rotation/keystone/jitter. The ground
+truth (GT line_items / accounting / ground_truth) is ALWAYS the complete page: words the OCR dropped are missing from
+`words` but still in the GT, so the evaluator penalises them. Per-doc `ocr` holds the info and `ocr_recall_ceiling`
+(share of GT items whose price/qty/name boxes all survived = upper bound of line-item recall for ANY model).
 Locales: EC (SRI: 2-row items, 4-decimal unit prices, IVA 15%), CO, MX, CL, PE, ES (es);
          US, UK, CA (en).
 
@@ -33,6 +41,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import unicodedata
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -534,8 +543,12 @@ def fmt(x: Decimal, dp: int, loc: dict, sym: bool = False, thou: bool = True) ->
 
 
 # ---------------------------------------------------------------- tokens
-def _tok(text, x, label="O", item_id=None):
-    return {"text": text, "x": x, "label": label, "item_id": item_id}
+def _tok(text, x, label="O", item_id=None, **extra):
+    """Clean token. Invoice tokens carry extra keys: cw (char width px), h (box height px), role (explicit
+    node role consumed by phase2/features.derive_targets instead of its row-keyword heuristics)."""
+    t = {"text": text, "x": x, "label": label, "item_id": item_id}
+    t.update(extra)
+    return t
 
 
 def _right(text, label="O", item_id=None, edge=RIGHT):
@@ -554,7 +567,12 @@ def _center(text):
     return _tok(text, max(5, (W - len(text) * CW) // 2))
 
 
-def _pick_locale(rng: random.Random) -> str:
+_INV_W = {"EC": 3, "US": 3, "UK": 1.5, "CA": 1.5, "ES": 1.5, "MX": 1, "PE": 1, "CO": 0.7, "CL": 0.7}
+
+
+def _pick_locale(rng: random.Random, layout: str = "receipt") -> str:
+    if layout == "invoice":  # English-speaking and Ecuador (FACTURA) invoices are the target domain
+        return rng.choices(LOCALE_KEYS, weights=[_INV_W[k] for k in LOCALE_KEYS])[0]
     return rng.choices(LOCALE_KEYS, weights=[LOCALES[k]["w"] for k in LOCALE_KEYS])[0]
 
 
@@ -928,6 +946,444 @@ def build_clean(rng: random.Random, code: str, hard: bool = False, vocab_split: 
                                 tax_included=loc["incl"], tip=str(tip), total=str(total)))
 
 
+# ---------------------------------------------------------------- invoice / table layout family
+INVOICE_SHARE = 0.45   # default mix: 45% invoice / 45% thermal receipt / 10% 'photographed receipt' (receipt + forced OCR-style)
+HYBRID_SHARE = 0.10
+LAYOUT_MODES = ("receipt", "invoice", "mixed")
+
+INV = {
+    "en": dict(
+        title=["INVOICE", "Invoice", "TAX INVOICE", "SALES INVOICE", "INVOICE"],
+        bill=["Bill To", "BILL TO", "Billed To", "Customer", "Sold To"], ship=["Ship To", "SHIP TO", "Deliver To"],
+        no=["Invoice #", "Invoice No.", "Invoice Number", "INVOICE NO", "Inv #"],
+        date=["Invoice Date", "Date", "DATE", "Issue Date"], po=["P.O.#", "PO Number", "P.O. No.", "Order No."],
+        due=["Due Date", "Payment Due", "DUE DATE", "Due"],
+        qty=["QTY", "Qty", "Quantity", "QTY."], desc=["DESCRIPTION", "Description", "ITEM", "Item", "Details"],
+        unit=["UNIT PRICE", "Unit Price", "Price", "Rate", "PRICE"], amt=["AMOUNT", "Amount", "Total", "LINE TOTAL"],
+        code=["SKU", "CODE", "Item #", "REF."],
+        sub=["Subtotal", "SUBTOTAL", "Sub Total", "Sub-total"], disc=["Discount", "DISCOUNT", "Less Discount"],
+        ship_fee=["Shipping", "Shipping & Handling", "Freight", "Delivery"],
+        total=["TOTAL", "Total", "Total Due", "Balance Due", "Amount Due", "TOTAL DUE"],
+        terms_h=["Terms & Conditions", "TERMS", "Payment Terms", "Notes"],
+        terms=["Payment is due within {n} days of the invoice date.", "Please make checks payable to {co}.",
+               "A late fee of 1.5% per month applies to overdue balances.", "Thank you for your business!",
+               "Bank transfer: Acct {a10} Routing {a9}", "Goods remain the property of {co} until paid in full.",
+               "Questions about this invoice? Call {ph}"],
+        sig=["Authorized Signature", "Signature", "Signed by", "Received by"], paid=["PAID", "Paid in full"],
+        tel="Tel:", web="www."),
+    "es": dict(
+        title=["FACTURA", "Factura", "FACTURA DE VENTA", "FACTURA", "Factura"],
+        bill=["Facturar a", "FACTURAR A", "Cliente", "Datos del cliente"], ship=["Enviar a", "Dirección de envío", "ENVIAR A"],
+        no=["Nº factura", "Factura Nº", "No. Factura", "N° de factura", "Factura No."],
+        date=["Fecha", "Fecha de emisión", "FECHA", "Emisión"], po=["Orden de compra", "O/C", "Pedido", "Nº pedido"],
+        due=["Vencimiento", "Fecha de vencimiento", "Vence", "VENCIMIENTO"],
+        qty=["CANT.", "Cantidad", "CANT", "Cant."], desc=["DESCRIPCIÓN", "Descripción", "DETALLE", "CONCEPTO"],
+        unit=["P. UNIT.", "Precio unit.", "PRECIO UNITARIO", "P.UNIT", "Precio"], amt=["IMPORTE", "VALOR", "TOTAL", "Valor total"],
+        code=["CÓDIGO", "COD.", "Ref.", "SKU"],
+        sub=["Subtotal", "SUBTOTAL", "Subtotal sin impuestos", "Base imponible"], disc=["Descuento", "DESCUENTO", "Dto."],
+        ship_fee=["Envío", "Flete", "Transporte", "Gastos de envío"],
+        total=["TOTAL", "Total a pagar", "VALOR TOTAL", "Importe total", "Saldo"],
+        terms_h=["Condiciones de pago", "TÉRMINOS Y CONDICIONES", "Observaciones", "Notas"],
+        terms=["Condiciones de pago: {n} días fecha factura.", "Favor emitir cheque a nombre de {co}.",
+               "Recargo del 2% mensual por mora.", "Gracias por su preferencia", "Transferir a la cuenta {a10} Banco del Pacífico",
+               "Esta factura constituye título ejecutivo.", "Consultas: {ph}"],
+        sig=["Firma autorizada", "Firma", "Recibí conforme", "Recibido por"], paid=["PAGADO", "CANCELADO"],
+        tel="Telf:", web="www."),
+}
+_FIRST = {"en": ["John", "Mary", "James", "Linda", "Robert", "Susan", "Michael", "Karen", "David", "Emma", "Peter", "Grace"],
+          "es": ["Carlos", "María", "José", "Ana", "Luis", "Sofía", "Pedro", "Lucía", "Andrés", "Carmen", "Diego", "Valeria"]}
+_LAST = {"en": ["Smith", "Johnson", "Brown", "Taylor", "Miller", "Davis", "Wilson", "Clark", "Walker", "Young"],
+         "es": ["García", "Rodríguez", "López", "Martínez", "Pérez", "Gómez", "Torres", "Vargas", "Jiménez", "Mora"]}
+_CO_NOUN = {"en": ["Repair", "Supplies", "Consulting", "Design", "Logistics", "Studio", "Systems", "Hardware", "Foods",
+                   "Services", "Trading", "Motors", "Partners", "Labs"],
+            "es": ["Repuestos", "Suministros", "Consultores", "Diseño", "Logística", "Estudio", "Sistemas", "Ferretería",
+                   "Alimentos", "Servicios", "Comercial", "Motors", "Asociados", "Importadora"]}
+_CO_SUF = {"en": ["Inc.", "LLC", "Ltd.", "Co.", "Corp.", ""], "es": ["S.A.", "Cía. Ltda.", "S.A.S.", "S.L.", "Ltda.", ""]}
+_CITY = {"US": ["New York, NY 12210", "Austin, TX 78701", "Chicago, IL 60601", "Denver, CO 80202", "Miami, FL 33101"],
+         "CA": ["Toronto, ON M5V 2T6", "Vancouver, BC V6B 1A1", "Calgary, AB T2P 1J9"],
+         "UK": ["London EC1A 1BB", "Leeds LS1 4AP", "Bristol BS1 5TR"],
+         "EC": ["Quito, Pichincha", "Guayaquil, Guayas", "Cuenca, Azuay", "Ambato, Tungurahua"],
+         "CO": ["Bogotá D.C.", "Medellín, Antioquia", "Cali, Valle"], "MX": ["Ciudad de México", "Guadalajara, Jal.", "Monterrey, N.L."],
+         "CL": ["Santiago, Chile", "Valparaíso", "Concepción"], "PE": ["Lima, Perú", "Arequipa", "Trujillo"],
+         "ES": ["Madrid 28013", "Barcelona 08001", "Valencia 46002", "Sevilla 41001"]}
+_SIGLET = "abcdefghjklmnoprstuvyzABCDEGHJKLMNPRSTW"
+
+
+def _person(rng, lang):
+    return f"{rng.choice(_FIRST[lang])} {rng.choice(_LAST[lang])}"
+
+
+def _company(rng, lang):
+    r = rng.random()
+    if r < 0.35:
+        base = f"{_pseudo_brand(rng).title()} {rng.choice(_CO_NOUN[lang])}"
+    elif r < 0.6:
+        base = f"{rng.choice(_LAST[lang])} {rng.choice(_CO_NOUN[lang])}"
+    else:
+        base = f"{rng.choice(['East', 'West', 'North', 'Central', 'Prime', 'Royal', 'Global', 'Andes', 'Pacific', 'Delta'])} {rng.choice(_CO_NOUN[lang])}"
+    suf = rng.choice(_CO_SUF[lang])
+    base = (base + " " + suf).strip()
+    return base.upper() if rng.random() < 0.3 else base
+
+
+def _scribble(rng):
+    return "".join(rng.choice(_SIGLET) for _ in range(rng.randint(3, 8))) + rng.choice(["", "", ".", "~", "/"])
+
+
+def build_invoice(rng: random.Random, code: str, hard: bool = False, vocab_split: str = "all",
+                  split_seed: int = 0) -> dict:
+    """Invoice / table page. Same return contract as build_clean plus page geometry (ys, rhs, bh, page_w, page_h)."""
+    import datetime as _dt
+    loc = LOCALES[code]
+    lang, dp, region = loc["lang"], loc["dp"], loc["region"]
+    T = INV[lang]
+    es = lang == "es"
+    # ---- number format and currency presentation
+    dec, thou = loc["dec"], loc["thou"]
+    if dp > 0:
+        r = rng.random()
+        if r >= 0.65:
+            dec, thou = (".", ",") if r < 0.8 else (",", ".") if r < 0.95 else (".", "")
+    csym = rng.choices([loc["sym"], "$", "€", ""], weights=[40, 12, 13, 35])[0]
+    sym_style = "none" if not csym else rng.choices(["cells", "totals", "split"], weights=[2, 4, 2])[0]
+    iloc = dict(loc, dec=dec, thou=thou, sym=csym)
+    udp = 4 if (loc["udp"] == 4 and rng.random() < 0.3) else (0 if loc["udp"] == 0 else 2)
+
+    def money(x, d=dp, sym=False):
+        return fmt(x, d, iloc, sym=sym and bool(csym))
+
+    # ---- page geometry: width PW, target aspect (w/h) 0.7-1.4, font shrinks so the content fits the aspect
+    PW = rng.choice([640, 800, 800, 960, 1100])
+    aspect = rng.uniform(0.7, 1.4)
+    st = _doc_style(rng, loc, hard)
+    st["case"] = rng.choices(["upper", "title", "lower"], weights=[35, 50, 15])[0]
+    n_items = rng.randint(3, 14) if hard else rng.randint(1, 10)
+    est_rows = 32 + 1.4 * n_items
+    cw = max(PW * 0.0058, min(PW * rng.uniform(0.0088, 0.0125), PW / (aspect * est_rows * 1.45 * 2.3)))
+    bh = 2.3 * cw
+    L, R = 0.05 * PW, 0.95 * PW
+    U = R - L
+    rows: list[list[dict]] = []
+    ys: list[float] = []
+    rhs: list[float] = []
+    cur = [0.04 * PW]
+
+    def add(toks, rh=None, gap=0.0):
+        rh = max(rh or bh, bh)
+        cur[0] += gap * bh * 1.45
+        ys.append(cur[0])
+        rhs.append(rh)
+        rows.append(toks)
+        cur[0] += rh * 1.45
+        return len(rows) - 1
+
+    def tk(text, x, label="O", item_id=None, role=None, cwm=1.0, hm=1.0):
+        t = {"text": text, "x": x, "label": label, "item_id": item_id, "cw": cw * cwm, "h": bh * hm}
+        if role is not None:
+            t["role"] = role
+        elif label == "O" and item_id is None:
+            t["role"] = "O"
+        return t
+
+    def flow(text, x, label="O", role=None, cwm=1.0, hm=1.0, item_id=None):
+        out = []
+        for k, w in enumerate(text.split()):
+            lab = ("B-" if k == 0 else "I-") + "MERCHANT" if label == "MERCHANT" else label
+            out.append(tk(w, x, lab, item_id, role, cwm, hm))
+            x += (len(w) + 1) * cw * cwm
+        return out
+
+    def width(text, cwm=1.0):
+        return len(text) * cw * cwm
+
+    def at(text, x0, x1, align, **kw):
+        """Flow `text` inside [x0, x1] (left / right / center aligned)."""
+        cwm = kw.get("cwm", 1.0)
+        w = width(text, cwm)
+        x = x0 if align == "left" else x1 - w if align == "right" else (x0 + x1 - w) / 2
+        return flow(text, x, **kw)
+
+    def fit(text, maxw):
+        ws = text.split()
+        while len(ws) > 1 and width(" ".join(ws)) > maxw:
+            ws.pop()
+        return " ".join(ws)
+
+    items: list[dict] = []
+    # ---- data
+    company = _company(rng, lang)
+    street = f"{rng.randint(1, 9999)} {rng.choice(STREETS_ES if es else STREETS_EN).title()}"
+    city = rng.choice(_CITY[code])
+    phone = f"{rng.randint(200, 999)}-{rng.randint(100, 999)}-{rng.randint(1000, 9999)}"
+    email = f"{rng.choice(['info', 'ventas', 'sales', 'billing', 'hello'])}@{_pseudo_brand(rng).lower()}.{rng.choice(['com', 'ec', 'net', 'co'])}"
+    d0 = _dt.date(rng.randint(2022, 2026), rng.randint(1, 12), rng.randint(1, 28))
+    d1 = d0 + _dt.timedelta(days=rng.choice([7, 15, 30, 30, 45, 60]))
+    f = loc["dfmt"]
+
+    def dfm(d):
+        return {"dmy": f"{d.day:02d}/{d.month:02d}/{d.year}", "mdy": f"{d.month:02d}/{d.day:02d}/{d.year}",
+                "ymd": f"{d.year}-{d.month:02d}-{d.day:02d}"}[f]
+
+    diso = f"{d0.year:04d}-{d0.month:02d}-{d0.day:02d}"
+    ec_style = code == "EC" and rng.random() < 0.65
+    if ec_style:
+        inv_no = f"{rng.randint(1, 9):03d}-{rng.randint(1, 9):03d}-{_digits(rng, 9)}"
+    else:
+        inv_no = rng.choice([f"{rng.choice(['US', 'INV', 'FA', 'F'])}-{rng.randint(1, 999):03d}", str(rng.randint(1000, 99999)),
+                             f"INV-{d0.year}-{rng.randint(1, 999):04d}", f"{rng.randint(1, 9999)}/{d0.year}"])
+    po_no = rng.choice([f"{rng.randint(100, 9999)}/{d0.year}", f"PO-{rng.randint(1000, 99999)}", str(rng.randint(10000, 999999))])
+
+    # ---- header: company + title
+    title = T["title"][0] if ec_style else rng.choice(T["title"])
+    hv = rng.choices(["split", "title_left", "center"], weights=[6, 2, 2])[0]
+    ccm = rng.choice([1.0, 1.0, 1.3, 1.6])
+    tcm = rng.choice([1.6, 2.0, 2.4])
+    contact = [f"{street}", city]
+    if loc["idl"] and (ec_style or rng.random() < 0.5):
+        contact.append(f"{loc['idl']}: {_digits(rng, loc['digits'])}" + ("001" if ec_style and loc["digits"] == 13 else ""))
+    if rng.random() < 0.6:
+        contact.append(f"{T['tel']} {phone}")
+    if rng.random() < 0.4:
+        contact.append(email)
+    if rng.random() < 0.25:
+        contact.append(f"{T['web']}{_pseudo_brand(rng).lower()}.com")
+    if hv == "split":
+        add(flow(company, L, "MERCHANT", cwm=ccm) + at(title, L, R, "right", cwm=tcm, hm=tcm), rh=bh * max(ccm, tcm))
+        ha = "left"
+    elif hv == "title_left":
+        add(at(title, L, R, "left", cwm=tcm, hm=tcm), rh=bh * tcm)
+        add(at(company, L, R, "right", label="MERCHANT", cwm=ccm), rh=bh * ccm)
+        ha = "right"
+    else:
+        add(at(title, L, R, "center", cwm=tcm, hm=tcm), rh=bh * tcm)
+        add(at(company, L, R, "center", label="MERCHANT", cwm=ccm), rh=bh * ccm)
+        ha = "center"
+    for ln in contact:
+        add(at(ln, L, R, ha))
+    if ec_style:
+        add(flow(f"{'FACTURA No.'} {inv_no}", L))
+        add(flow("NÚMERO DE AUTORIZACIÓN", L))
+        add(flow(_digits(rng, 49), L))
+        add(flow("AMBIENTE: PRODUCCIÓN   EMISIÓN: NORMAL", L))
+
+    # ---- meta + bill/ship band
+    bill_lines = [rng.choice(T["bill"]), _person(rng, lang)]
+    if rng.random() < 0.5:
+        bill_lines.append(_company(rng, lang))
+    bill_lines += [f"{rng.randint(1, 9999)} {rng.choice(STREETS_ES if es else STREETS_EN).title()}", rng.choice(_CITY[code])]
+    if ec_style:
+        bill_lines.append("RUC/CI: " + _digits(rng, rng.choice((10, 13))))
+    has_ship = rng.random() < 0.55
+    ship_lines = [rng.choice(T["ship"]), _person(rng, lang),
+                  f"{rng.randint(1, 9999)} {rng.choice(STREETS_ES if es else STREETS_EN).title()}", rng.choice(_CITY[code])] if has_ship else []
+    meta = []  # (label, value, label_of_value)
+    if not ec_style:
+        meta.append((rng.choice(T["no"]), inv_no, "O"))
+    meta.append((rng.choice(T["date"]), dfm(d0), "B-DATE"))
+    if rng.random() < 0.6:
+        meta.append((rng.choice(T["po"]), po_no, "O"))
+    if rng.random() < 0.8:
+        meta.append((rng.choice(T["due"]), dfm(d1), "O"))
+    if rng.random() < 0.3:
+        meta.insert(0, meta.pop())  # rotate: not always 'invoice #' first
+    meta_pos = rng.choices(["right", "stack"], weights=[7, 3])[0]
+    if meta_pos == "stack":
+        lx, vx = L, L + 0.2 * U
+        for k, (lb, vl, lv) in enumerate(meta):
+            add(flow(lb, lx) + flow(vl, vx, lv), gap=0.8 if k == 0 else 0.0)
+    x_ship = L + 0.30 * U
+    x_meta = L + 0.64 * U
+    val_right = rng.random() < 0.6
+    nb = max(len(bill_lines), len(ship_lines), len(meta) if meta_pos == "right" else 0)
+    for k in range(nb):
+        toks = []
+        if k < len(bill_lines):
+            toks += flow(fit(bill_lines[k], 0.28 * U), L)
+        if k < len(ship_lines):
+            toks += flow(fit(ship_lines[k], 0.30 * U), x_ship)
+        if meta_pos == "right" and k < len(meta):
+            lb, vl, lv = meta[k]
+            toks += flow(lb, x_meta)
+            toks += at(vl, x_meta + 0.2 * U, R, "right", label=lv) if val_right else flow(vl, x_meta + 0.2 * U, lv)
+        add(toks, gap=1.0 if k == 0 else 0.0)
+
+    # ---- table columns
+    has_qty, has_unit, has_code = rng.random() < 0.85, rng.random() < 0.8, rng.random() < 0.15
+    order = rng.choices([["qty", "desc", "unit", "amt"], ["desc", "qty", "unit", "amt"], ["desc", "unit", "qty", "amt"],
+                         ["qty", "desc", "amt", "unit"]], weights=[4, 2.5, 1, 0.5])[0]
+    order = [c for c in order if (c != "qty" or has_qty) and (c != "unit" or has_unit)]
+    if has_code:
+        order = ["code"] + order
+    wfrac = {"qty": 0.09, "unit": 0.18, "amt": 0.18, "code": 0.12}
+    wd = U * (1 - sum(wfrac[c] for c in order if c != "desc"))
+    reg, x = {}, L
+    for c in order:
+        w = wd if c == "desc" else U * wfrac[c]
+        reg[c] = (x, x + w)
+        x += w
+    pad = 0.5 * cw
+    num_align = "right" if rng.random() < 0.8 else "left"
+    qty_align = rng.choice(["right", "center", "left"])
+    hdr_same = rng.random() < 0.75
+    hdr_txt = {c: rng.choice(T[c]) for c in ("qty", "desc", "unit", "amt", "code")}
+
+    def calign(c):
+        return "left" if c in ("desc", "code") else (qty_align if c == "qty" else num_align)
+
+    def cell(c, text, **kw):
+        x0, x1 = reg[c]
+        return at(text, x0 + pad, x1 - pad, calign(c), **kw)
+
+    hdr = []
+    for c in order:
+        x0, x1 = reg[c]
+        al = calign(c) if hdr_same else "center"
+        hdr += at(hdr_txt[c], x0 + pad, x1 - pad, al)
+    add(hdr, gap=1.0)
+
+    # ---- items
+    maxc = max(12, min(48, int((reg["desc"][1] - reg["desc"][0] - 2 * pad) / cw) - 1))
+    wrap_p = 0.6 if hard else 0.35
+    ipg = rng.choice([0.0, 0.0, 0.25, 0.6])
+    cells_sym = sym_style == "cells"
+    subtotal = Decimal(0)
+    for _ in range(n_items):
+        wrap = rng.random() < wrap_p
+        lines, ent, ean, weighable = _compose(rng, lang, region, vocab_split, split_seed, st, maxc, wrap, 3)
+        name = " ".join(w for ln in lines for w in ln)
+        r = rng.random()
+        if not has_qty and not has_unit:
+            qty_i = 1
+        elif r < 0.78:
+            qty_i = rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 10, 12])
+        elif r < 0.9:
+            qty_i = Decimal(rng.choice(["0.5", "1.5", "2.5", "3.5", "7.5"]))
+        else:
+            qty_i = rng.choice([20, 24, 50, 100])
+        if not has_qty:
+            qty_i = 1
+        qty = Decimal(qty_i)
+        if dp == 0:
+            unit = Decimal(rng.randint(2, 2000) * 500)
+        else:
+            lo, hi = rng.choice([(100, 3000), (500, 20000), (2000, 150000)])
+            unit = Decimal(rng.randint(lo, hi)) / 100
+            if udp == 4:
+                unit += Decimal(rng.randint(0, 99)) / 10000
+            unit = quant(unit, udp)
+        price = quant(qty * unit, dp)
+        idx = len(items)
+        qty_s = f"{qty:f}".replace(".", dec) if qty != qty.to_integral_value() else str(int(qty))
+        udisp, pdisp = money(unit, udp, cells_sym), money(price, dp, cells_sym)
+        subtotal += price
+        num_row = 0 if (rng.random() < 0.85 or len(lines) == 1) else len(lines) - 1
+        rws = []
+        for k, ln in enumerate(lines):
+            toks = flow(" ".join(ln), reg["desc"][0] + pad, item_id=idx)
+            if k == num_row:
+                if has_code:
+                    toks += cell("code", rng.choice("ABCDEFGHKLMNPRSTUVWXZ") + _digits(rng, rng.choice((3, 4, 5))))
+                if has_qty:
+                    toks += cell("qty", qty_s, item_id=idx)
+                if has_unit:
+                    toks += cell("unit", udisp, item_id=idx)
+                toks += cell("amt", pdisp, item_id=idx)
+            rws.append(add(toks, gap=ipg if k == 0 else 0.0))
+        items.append({"name": name, "qty": qty_s if has_qty else None, "unit_price": udisp if has_unit else None,
+                      "price": pdisp, "kind": "product", "rows": rws, "n_rows": len(rws), "price_num": str(price)})
+
+    # ---- totals (Decimal-exact, tax exclusive: items - discount + tax + delivery == total)
+    discount = quant(subtotal * Decimal(rng.randint(5, 15)) / 100, dp) if rng.random() < 0.25 else Decimal(0)
+    base = subtotal - discount
+    delivery = (quant(Decimal(rng.randint(5, 60)), dp) if dp else Decimal(rng.randint(2, 40) * 500)) if rng.random() < 0.3 else Decimal(0)
+    rates = list(loc["rates"]) + [Decimal(x) for x in (["0.15", "0.12", "0.21", "0.16"] if es else ["0.0625", "0.20", "0.08", "0.10"])]
+    rate = rng.choice(rates)
+    tax = quant(base * rate, dp)
+    total = base + tax + delivery
+    rpct = f"{(rate * 100).normalize():f}%"
+    taxname = (loc["tax"] if es or loc["tax"] != "TAX" else rng.choice(["Sales Tax", "Tax"])) if not ec_style else "IVA"
+    tsplit = sym_style == "split"
+    tsym = sym_style in ("totals", "cells")
+    vedge = reg["amt"][1] - pad if order[-1] == "amt" else R
+    lab_left = rng.random() < 0.6
+    lab_x = vedge - 0.42 * U
+    big = rng.random() < 0.4
+
+    def trow(label, val, vlabel="O", vrole=None, minus=False, cwm=1.0, hm=1.0, gap=0.0, pct=None):
+        s = money(val, dp, tsym)
+        s = ("-" + s) if minus else s
+        toks = []
+        lt = label
+        w_lab = width(lt + (" " + pct if pct else ""), cwm)
+        lx = lab_x if lab_left else vedge - 0.2 * U - w_lab
+        toks += flow(lt, lx, cwm=cwm, hm=hm)
+        if pct:
+            toks += flow(pct, lx + width(lt + " ", cwm), cwm=cwm, hm=hm)
+        if tsplit and not minus:
+            vt = money(val, dp, False)
+            toks += [tk(vt, vedge - width(vt, cwm), vlabel, None, vrole, cwm, hm)]
+            toks += [tk(csym, vedge - width(vt, cwm) - (len(csym) + 0.6) * cw * cwm, "O", None, "CURRENCY", cwm, hm)]
+            s = vt
+        else:
+            toks += [tk(s, vedge - width(s, cwm), vlabel, None, vrole, cwm, hm)]
+        add(toks, rh=bh * hm, gap=gap)
+        return s
+
+    sub_total = {}
+    stamp_row = len(rows)
+    if ec_style:
+        sub_total["subtotal"] = trow("SUBTOTAL SIN IMPUESTOS", subtotal, vrole="SUBTOTAL", gap=0.5)
+        trow("SUBTOTAL", base, vrole="TAX_BASE", pct=rpct)
+        trow("SUBTOTAL", Decimal(0), vrole="TAX_BASE", pct="0%")
+        if discount:
+            sub_total["discount"] = trow("DESCUENTO", discount, vrole="DISCOUNT", minus=True)
+        if delivery:
+            sub_total["delivery"] = trow("ENVIO", delivery, vrole="DELIVERY")
+        tax_s = trow("IVA", tax, vlabel="B-TAX", pct=rpct)
+        tot_s = trow("VALOR TOTAL", total, vlabel="B-TOTAL", cwm=1.25 if big else 1.0, hm=1.25 if big else 1.0)
+    else:
+        sub_total["subtotal"] = trow(rng.choice(T["sub"]), subtotal, vrole="SUBTOTAL", gap=0.5)
+        if discount:
+            sub_total["discount"] = trow(rng.choice(T["disc"]), discount, vrole="DISCOUNT", minus=True)
+        if delivery:
+            sub_total["delivery"] = trow(rng.choice(T["ship_fee"]), delivery, vrole="DELIVERY")
+        tax_s = trow(taxname, tax, vlabel="B-TAX", pct=rpct)
+        tot_s = trow(rng.choice(T["total"]), total, vlabel="B-TOTAL", cwm=1.25 if big else 1.0, hm=1.25 if big else 1.0)
+    sub_total["tax"] = tax_s
+    if rng.random() < 0.25:  # PAID stamp left of the totals block (distractor)
+        rows[stamp_row] += flow(rng.choice(T["paid"]), L + 0.05 * U, cwm=1.6, hm=1.6)
+        rhs[stamp_row] = max(rhs[stamp_row], bh * 1.6)
+
+    # ---- footer anchored to the bottom of the page: signature scribbles + terms/payment notes
+    n_terms = rng.randint(1, 4)
+    term_ls = rng.sample(T["terms"], n_terms)
+    foot_rows = 1 + 2 + n_terms + 1
+    foot_h = foot_rows * bh * 1.45 + 1.2 * bh
+    y_foot = max(cur[0] + 1.2 * bh, PW / aspect - 0.04 * PW - foot_h)
+    cur[0] = y_foot
+    sx = rng.choice([L + 0.03 * U, L + 0.55 * U])
+    if rng.random() < 0.75:
+        sc = flow(_scribble(rng), sx + 0.03 * U, cwm=1.5, hm=1.6)
+        add(sc, rh=bh * 1.6)
+        add(flow("_" * 22, sx, cwm=1.0))
+        add(flow(rng.choice(T["sig"]), sx))
+    else:
+        add([], rh=bh)
+        add(flow(rng.choice(T["sig"]) + ":", sx) + flow("_" * 20, sx + 0.22 * U))
+        add([], rh=bh)
+    add(flow(rng.choice(T["terms_h"]), L), gap=0.3)
+    for t in term_ls:
+        add(flow(t.format(n=rng.choice([7, 15, 30, 45]), co=company, a10=_digits(rng, 10), a9=_digits(rng, 9), ph=phone), L))
+    if rng.random() < 0.5:
+        add(flow(rng.choice(["Page 1 of 1", "Thank you!"] if not es else ["Pág. 1 de 1", "¡Gracias!"]), L), gap=0.2)
+    page_h = cur[0] + 0.04 * PW
+
+    return dict(code=code, rows=rows, items=items, sub_total=sub_total, merchant=company, date=diso, total=tot_s,
+                tax=tax_s, ys=ys, rhs=rhs, bh=bh, page_w=PW, page_h=page_h, layout="invoice",
+                accounting=dict(subtotal=str(subtotal), discount=str(discount), tax=str(tax), tax_included=False,
+                                tip="0", total=str(total), delivery=str(delivery)))
+
+
 # ---------------------------------------------------------------- noise
 def _is_amount(t: str) -> bool:
     return any(c.isdigit() for c in t) and not t.endswith("%") and ":" not in t and "/" not in t and "-" not in t[1:]
@@ -941,23 +1397,43 @@ def _split_pos(t: str):
     return None
 
 
-def apply_noise(rng: random.Random, doc: dict, noise: float) -> list[dict]:
-    """Flatten rows to word dicts with boxes and inject OCR errors. noise in [0,1]; 0 = clean."""
+def apply_noise(rng: random.Random, doc: dict, noise: float, ocr: dict | None = None) -> list[dict]:
+    """Flatten rows to word dicts with boxes and inject OCR errors. noise in [0,1]; 0 = clean.
+    `ocr` (from `_ocr_config`) additionally renders the page OCR-style: phrase boxes, truncation, merged neighbours,
+    token dropout and phone-photo geometry (its info dict is stored in ocr['info'])."""
     words = []
+    ys, rhs = doc.get("ys"), doc.get("rhs")
+    pw = doc.get("page_w", W)
     for r, row in enumerate(doc["rows"]):
         for t in row:
+            cw = t.get("cw", CW)
+            if ys is None:  # receipt strip: fixed pitch
+                y0, y1 = r * RH + 10, r * RH + 32
+            else:  # invoice page: explicit row tops, tokens vertically centred in their row
+                h = t.get("h", doc["bh"])
+                y0 = ys[r] + (rhs[r] - h) / 2
+                y1 = y0 + h
             w = {"text": t["text"], "label": t["label"], "row": r,
-                 "box": [t["x"], r * RH + 10, t["x"] + len(t["text"]) * CW, r * RH + 32]}
+                 "box": [t["x"], y0, t["x"] + len(t["text"]) * cw, y1]}
             if t["item_id"] is not None:
                 w["item_id"] = t["item_id"]
+            if "role" in t:
+                w["role"] = t["role"]
             words.append(w)
     if noise > 0:
         words = _chars(rng, words, noise)
         words = _glue(rng, words, doc, noise)
-        words = _split(rng, words, noise)
-        _geometry(rng, words, noise)
+        words = _split(rng, words, noise, doc)
+    if ocr:
+        words = _ocr_style(rng, words, doc, ocr)
+    if noise > 0 or ocr:
+        _geometry(rng, words, noise, pw)
+    if ocr and ocr["photo"] > 0:
+        _photo(rng, words, ocr["photo"], pw)
     for w in words:
         w["box"] = [int(round(v)) for v in w["box"]]
+        w["box"][2] = max(w["box"][2], w["box"][0] + 1)
+        w["box"][3] = max(w["box"][3], w["box"][1] + 1)
     return words
 
 
@@ -985,6 +1461,7 @@ def _glue(rng, words, doc, noise):
         nxt = words[i + 1] if i + 1 < len(words) else None
         if (nxt and w.get("item_id") is not None and nxt.get("item_id") == w["item_id"] and w["row"] == nxt["row"]
                 and w["text"].isalpha() and w["label"] == "O" and _is_amount(nxt["text"])
+                and (doc.get("layout") != "invoice" or re.search(r"[.,]\d{2,4}$", nxt["text"]))  # invoices: never glue a qty
                 and rng.random() < 0.35 * noise):
             p = nxt["text"]
             glued = w["text"] + (p[1:] if p.startswith(("0.", "0,")) else p)
@@ -996,11 +1473,14 @@ def _glue(rng, words, doc, noise):
     return out
 
 
-def _split(rng, words, noise):
+def _split(rng, words, noise, doc=None):
+    inv = bool(doc) and doc.get("layout") == "invoice"
     out = []
     for w in words:
         t = w["text"]
         k = _split_pos(t) if _is_amount(t) else None
+        if k and inv and len(t) - k < 2:  # invoices: a decimal quantity ('2.5') is not an amount that gets split
+            k = None
         if k and rng.random() < 0.5 * noise:
             x0, y0, x1, y1 = w["box"]
             xm = x0 + (x1 - x0) * k / len(t)
@@ -1013,10 +1493,10 @@ def _split(rng, words, noise):
     return out
 
 
-def _geometry(rng, words, noise):
+def _geometry(rng, words, noise, pw=W):
     th = math.radians(rng.uniform(-3, 3) * noise)
     c, s = math.cos(th), math.sin(th)
-    cx, cy = W / 2, max(w["box"][3] for w in words) / 2
+    cx, cy = pw / 2, max(w["box"][3] for w in words) / 2
     for w in words:
         x0, y0, x1, y1 = w["box"]
         pts = [(c * (x - cx) - s * (y - cy) + cx, s * (x - cx) + c * (y - cy) + cy) for x in (x0, x1) for y in (y0, y1)]
@@ -1025,32 +1505,241 @@ def _geometry(rng, words, noise):
                     max(p[0] for p in pts) + jx, max(p[1] for p in pts) + jy]
 
 
+# ---------------------------------------------------------------- OCR-style rendering (phrase boxes, dropout, photo)
+OCR_MODES = ("auto", "off", "on", "nodrop")
+_NUMTOK = re.compile(r"^[\d.,\-$]+$")
+_AMT = re.compile(r"^[^\d\s]{0,3}-?\d{1,3}([.,]\d{3})*[.,]\d{1,4}$|^[^\d\s]{0,3}-?\d+[.,]\d{1,4}$")
+# words that start a row-keyword the feature layer derives a role from (phase2/features._KW): never truncated
+_KWPFX = ("SUB", "DES", "TIP", "PRO", "SER", "SVC", "ENV", "DEL", "FLE", "DOM", "EFE", "CAS", "CAM", "CHA", "TAR",
+          "CAR", "PAG", "PAI", "TEN", "VIS", "MAS", "DEB", "CRE", "DTO", "AHO", "SAV", "COU", "GRA", "BAS", "TAR",
+          "NET", "GRA", "TAX", "IVA", "TOT")
+
+
+def _ocr_config(rng: random.Random, layout: str, mode: str, noise: float, hard: bool) -> dict | None:
+    """Sample the OCR-style knobs of one document (None = classic token-level output). mode: auto (probabilistic,
+    only when noise > 0) | off | on (always, with dropout) | nodrop (always, recall 100%)."""
+    if mode == "off" or (mode == "auto" and noise <= 0):
+        return None
+    inv = layout == "invoice"
+    if mode == "auto" and rng.random() >= ((0.95 if hard else 0.85) if inv else (0.6 if hard else 0.45)):
+        return None
+    phrase = rng.choices([0.0, 0.6, 1.0], weights=[0.2, 0.25, 0.55] if inv else [0.5, 0.2, 0.3])[0]
+    if mode in ("on", "nodrop"):
+        phrase = rng.choice([0.6, 1.0])
+    recall = rng.uniform(0.6, 0.95) if (mode == "on" or (mode == "auto" and rng.random() < 0.75)) else 1.0
+    photo = rng.uniform(0.3, 1.0) if (mode != "auto" or rng.random() < 0.7) else 0.0
+    return {"phrase": phrase, "nbr": 0.25 if rng.random() < 0.6 else 0.0, "trunc": 0.06, "recall": recall, "photo": photo}
+
+
+def _mergeable(w: dict) -> bool:
+    if w["label"] != "O" and not w["label"].endswith("MERCHANT"):
+        return False
+    t = w["text"]
+    if "role" in w:
+        if w["role"] != "O":
+            return False
+        return w.get("item_id") is None
+    if _NUMTOK.match(t) and any(c.isdigit() for c in t):  # amounts / qty / row-keyword numbers keep their own box
+        return False
+    return not _AMT.match(t)
+
+
+def _union(a: dict, b: dict) -> dict:
+    lab = a["label"]
+    if lab.endswith("MERCHANT"):
+        lab = "B-MERCHANT"
+    return {**a, "text": a["text"] + " " + b["text"], "label": lab,
+            "box": [min(a["box"][0], b["box"][0]), min(a["box"][1], b["box"][1]),
+                    max(a["box"][2], b["box"][2]), max(a["box"][3], b["box"][3])]}
+
+
+def _item_part_counts(words, items):
+    """Per GT item: name words / price boxes / qty boxes that carry it (text-based, approximate)."""
+    cnt = [{"name": 0, "price": 0, "qty": 0} for _ in items]
+    for w in words:
+        k = w.get("item_id")
+        if k is None or not (0 <= k < len(items)):
+            continue
+        it, t = items[k], w["text"]
+        pr, qy = it.get("price") or "", it.get("qty")
+        tt = t.replace("O", "0").replace("o", "0")
+        if t == pr or (len(tt) >= 2 and _NUMTOK.match(tt) and (pr.endswith(tt) or pr.startswith(tt))):
+            cnt[k]["price"] += 1
+        elif qy and _NUMTOK.match(tt) and (tt == qy or (tt.isdigit() and len(tt) <= 2)):
+            cnt[k]["qty"] += 1
+        elif _NUMTOK.match(tt):
+            pass  # unit price: not needed by the item matcher
+        elif re.search(r"[.,]?\d[\d.,]*$", t) and len(pr) >= 2 and t.endswith(pr[-2:]):
+            cnt[k]["name"] += len(t.split())  # glued name+price box counts for both
+            cnt[k]["price"] += 1
+        else:
+            cnt[k]["name"] += len(t.split())  # words, not boxes: phrase merging must not change the count
+    return cnt
+
+
+def _ocr_style(rng, words, doc, cfg):
+    items = doc["items"]
+    before = _item_part_counts(words, items)
+    info = {"phrase_p": cfg["phrase"], "recall_target": round(cfg["recall"], 3), "photo": round(cfg["photo"], 3)}
+    n0 = len(words)
+    # 1. phrase boxes: adjacent same-row, same-item, same-role words of a flow become one box
+    if cfg["phrase"] > 0:
+        out = []
+        for w in words:
+            p = out[-1] if out else None
+            if (p and p["row"] == w["row"] and p.get("item_id") == w.get("item_id") and _mergeable(p) and _mergeable(w)
+                    and p.get("role") == w.get("role") and p["label"].endswith("MERCHANT") == w["label"].endswith("MERCHANT")
+                    and w["box"][0] - p["box"][2] <= 0.8 * (p["box"][3] - p["box"][1])
+                    and rng.random() < cfg["phrase"]):
+                out[-1] = _union(p, w)
+            else:
+                out.append(w)
+        words = out
+    # 2. merged neighbours: header/meta/footer words of different cells fused into one box
+    if cfg["nbr"] > 0:
+        out = []
+        for w in words:
+            p = out[-1] if out else None
+            if (p and p["row"] == w["row"] and p.get("item_id") is None and w.get("item_id") is None
+                    and _mergeable(p) and _mergeable(w) and p.get("role") == w.get("role")
+                    and not p["label"].endswith("MERCHANT") and not w["label"].endswith("MERCHANT")
+                    and 0 <= w["box"][0] - p["box"][2] <= 3.0 * (p["box"][3] - p["box"][1])
+                    and rng.random() < cfg["nbr"]):
+                out[-1] = _union(p, w)
+            else:
+                out.append(w)
+        words = out
+    n_merged = n0 - len(words)
+    # 3. truncated words ('AMOUNT' -> 'AMO'): only header/label words, never keyword-like or item words
+    n_tr = 0
+    for w in words:
+        t = w["text"]
+        if (w["label"] == "O" and w.get("item_id") is None and t.isalpha() and len(t) >= 5
+                and not t.upper().startswith(_KWPFX) and rng.random() < cfg["trunc"]):
+            keep = max(3, int(len(t) * rng.uniform(0.45, 0.8)))
+            x0, _, x1, _ = w["box"]
+            w["text"] = t[:keep]
+            w["box"][2] = x0 + (x1 - x0) * keep / len(t)
+            n_tr += 1
+    # 4. dropout: every box vanishes with p = 1 - recall (fields at half rate, merchant at a third)
+    n_drop = 0
+    if cfg["recall"] < 1.0:
+        pd = 1.0 - cfg["recall"]
+        kept = []
+        for w in words:
+            lab = w["label"][2:] if w["label"] != "O" else ""
+            p = pd * (0.35 if lab == "MERCHANT" else 0.5 if lab in ("TOTAL", "TAX", "DATE") else 1.0)
+            if rng.random() < p:
+                n_drop += 1
+            else:
+                kept.append(w)
+        if len(kept) < 3:
+            kept, n_drop = words, 0
+        words = kept
+    after = _item_part_counts(words, items)
+    ok = 0
+    for b, a, it in zip(before, after, items):
+        lost = a["name"] < b["name"] or a["price"] < b["price"] or (it.get("qty") not in (None, "") and a["qty"] < b["qty"])
+        ok += 0 if lost else 1
+    info.update({"n_merged": n_merged, "n_truncated": n_tr, "n_dropped": n_drop,
+                 "items_recoverable": ok, "n_items": len(items),
+                 "ocr_recall_ceiling": round(ok / len(items), 4) if items else 1.0})
+    cfg["info"] = info
+    return words
+
+
+def _photo(rng, words, s, pw):
+    """Phone-photo-of-a-screen geometry: rotation, shear, keystone (perspective), anisotropic scaling, and box jitter
+    of up to ~15% of the box height. Boxes stay axis-aligned (bounding rectangle of the warped quad)."""
+    ph = max(w["box"][3] for w in words)
+    cx, cy = pw / 2, ph / 2
+    th = math.radians(max(-6.0, min(6.0, rng.gauss(0, 2.2))) * s)
+    c, sn = math.cos(th), math.sin(th)
+    kx, g, g2 = rng.uniform(-0.05, 0.05) * s, rng.uniform(-0.14, 0.14) * s, rng.uniform(-0.06, 0.06) * s
+    for w in words:
+        x0, y0, x1, y1 = w["box"]
+        h = max(1.0, y1 - y0)
+        pts = []
+        for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+            f = 1 + g * ((y - cy) / max(1.0, ph))
+            xx = cx + (x - cx) * f + kx * (y - cy)
+            yy = cy + (y - cy) * (1 + g2 * ((x - cx) / max(1.0, pw)))
+            pts.append((c * (xx - cx) - sn * (yy - cy) + cx, sn * (xx - cx) + c * (yy - cy) + cy))
+        a, b = rng.uniform(-0.15, 0.15) * h * s, rng.uniform(-0.15, 0.15) * h * s
+        d0, d1 = rng.uniform(-0.12, 0.12) * h * s, rng.uniform(-0.12, 0.12) * h * s
+        w["box"] = [min(p[0] for p in pts) + a, min(p[1] for p in pts) + d0, max(p[0] for p in pts) + b,
+                    max(p[1] for p in pts) + d1]
+    mx, my = min(w["box"][0] for w in words), min(w["box"][1] for w in words)
+    for w in words:  # translate into the positive quadrant (relative geometry is what the model sees)
+        if mx < 2:
+            w["box"][0] -= mx - 2
+            w["box"][2] -= mx - 2
+        if my < 2:
+            w["box"][1] -= my - 2
+            w["box"][3] -= my - 2
+
+
 # ---------------------------------------------------------------- public API
+def _layout_of(layouts: str, rng: random.Random, share: float) -> tuple[str, bool]:
+    """(layout, force_ocr). mixed: `share` invoices, HYBRID_SHARE thermal receipts rendered OCR-style on purpose
+    (phrase boxes + dropout + photo geometry), the rest plain thermal receipts."""
+    if layouts == "mixed":
+        r = rng.random()
+        return ("invoice", False) if r < share else ("receipt", True) if r < share + HYBRID_SHARE else ("receipt", False)
+    return layouts, False
+
+
 def generate(i: int, seed: int = 0, noise: float = 0.3, hard: bool = False, vocab_split: str = "all",
-             split_seed: int = 0) -> dict:
+             split_seed: int = 0, layouts: str = "mixed", ocr: str = "auto", invoice_share: float = INVOICE_SHARE) -> dict:
+    """One document. layouts: receipt | invoice | mixed (invoice_share invoices + HYBRID_SHARE photographed receipts, rest thermal receipts).
+    ocr: auto (OCR-style with some probability when noise > 0) | off | on | nodrop (see `_ocr_config`).
+    layouts='receipt', ocr='off' reproduces the pre-invoice generator output bit for bit (plus the layout/ocr keys)."""
     if vocab_split not in ("all", "train", "dev"):
         raise ValueError(f"vocab_split must be all|train|dev, got {vocab_split!r}")
+    if layouts not in LAYOUT_MODES:
+        raise ValueError(f"layouts must be one of {LAYOUT_MODES}, got {layouts!r}")
+    if ocr not in OCR_MODES:
+        raise ValueError(f"ocr must be one of {OCR_MODES}, got {ocr!r}")
     rng = random.Random(seed * 1_000_003 + i)
-    code = _pick_locale(rng)
-    d = build_clean(rng, code, hard, vocab_split, split_seed)
+    layout, force_ocr = _layout_of(layouts, rng, invoice_share)
+    code = _pick_locale(rng, layout)
+    d = (build_invoice if layout == "invoice" else build_clean)(rng, code, hard, vocab_split, split_seed)
     if hard:
         noise = min(1.0, noise + 0.25)
-    words = apply_noise(rng, d, noise)
+    cfg = _ocr_config(rng, layout, "on" if (force_ocr and ocr == "auto" and noise > 0) else ocr, noise, hard)
+    words = apply_noise(rng, d, noise, cfg)
     ys = [w["box"][3] for w in words]
     gt = {"MERCHANT": d["merchant"], "DATE": d["date"], "TOTAL": d["total"], "TAX": d["tax"]}
+    info = {"on": False, "ocr_recall_ceiling": 1.0}
+    if cfg:
+        info = {"on": True, **cfg["info"]}
     return {
         "id": f"synth_{seed}_{i:06d}", "source": "synth", "locale": code, "lang": LOCALES[code]["lang"],
-        "image": None, "image_sha256": None, "width": W, "height": max(ys) + 20, "noise": noise,
+        "image": None, "image_sha256": None,
+        "width": max(d.get("page_w", W), max(w["box"][2] for w in words) + 5) if layout == "invoice" else W,
+        "height": max(ys) + 20, "noise": noise,
         "words": words, "ground_truth": gt, "fields_available": [k for k, v in gt.items() if v],
         "line_items": d["items"], "sub_total": d["sub_total"], "accounting": d["accounting"],
+        "layout": layout, "ocr": info,
     }
+
+
+def ocr_recall_ceiling(docs: list[dict]) -> float | None:
+    """Corpus-level upper bound of line-item recall for ANY model: GT items whose price/qty/name boxes all survived
+    the OCR dropout / total GT items (docs without OCR info count as fully recoverable)."""
+    n = sum(len(d["line_items"]) for d in docs)
+    if not n:
+        return None
+    ok = sum(d.get("ocr", {}).get("items_recoverable", len(d["line_items"])) for d in docs)
+    return ok / n
 
 
 def reconciles(doc: dict) -> bool:
     a = doc["accounting"]
     items = sum((Decimal(it["price_num"]) for it in doc["line_items"]), Decimal(0))
     tax = Decimal(0) if a["tax_included"] else Decimal(a["tax"])
-    return items - Decimal(a["discount"]) + tax + Decimal(a["tip"]) == Decimal(a["total"])
+    return (items - Decimal(a["discount"]) + tax + Decimal(a["tip"]) + Decimal(a.get("delivery", "0"))
+            == Decimal(a["total"]))
 
 
 def main():
@@ -1064,16 +1753,28 @@ def main():
     ap.add_argument("--vocab-split", choices=["all", "train", "dev"], default="all",
                     help="product vocabulary hold-out: train and dev product names are disjoint")
     ap.add_argument("--split-seed", type=int, default=0, help="seed of the vocabulary train/dev partition")
+    ap.add_argument("--layouts", default="mixed",
+                    help="receipt | invoice | mixed (default; --invoice-share of the docs are invoices); a comma list "
+                         "containing both receipt and invoice (e.g. receipt,invoice) means mixed")
+    ap.add_argument("--invoice-share", type=float, default=INVOICE_SHARE, help="share of invoice docs when mixed")
+    ap.add_argument("--ocr", choices=OCR_MODES, default="auto",
+                    help="OCR-style output (phrase boxes, dropout, truncation, photo geometry): auto = probabilistic "
+                         "when noise > 0, off = classic token-level output, on = always, nodrop = always but no dropout")
     ap.add_argument("--progress-every", type=int, default=5000)
     a = ap.parse_args()
+    parts = {p.strip() for p in a.layouts.split(",") if p.strip()}
+    if not parts or not parts <= set(LAYOUT_MODES):
+        ap.error(f"--layouts must be made of {LAYOUT_MODES}, got {a.layouts!r}")
+    layouts = "mixed" if ("mixed" in parts or parts == {"receipt", "invoice"}) else next(iter(parts))
     out = Path(a.out) / "labels"
     out.mkdir(parents=True, exist_ok=True)
     for i in range(a.n):
-        d = generate(i, a.seed, a.noise, a.hard, a.vocab_split, a.split_seed)
+        d = generate(i, a.seed, a.noise, a.hard, a.vocab_split, a.split_seed, layouts, a.ocr, a.invoice_share)
         (out / f"{d['id']}.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         if a.progress_every and (i + 1) % a.progress_every == 0:
             print(f"synth: {i + 1}/{a.n}", flush=True)
-    print(f"synth: {a.n} docs -> {out} (vocab_split={a.vocab_split}, hard={a.hard})", flush=True)
+    print(f"synth: {a.n} docs -> {out} (vocab_split={a.vocab_split}, hard={a.hard}, layouts={layouts}, ocr={a.ocr})",
+          flush=True)
 
 
 if __name__ == "__main__":
