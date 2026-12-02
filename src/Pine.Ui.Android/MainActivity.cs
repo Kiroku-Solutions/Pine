@@ -10,7 +10,7 @@ using Pine.Ui.Avalonia.Views;
 namespace Pine.Ui.Android;
 
 [Activity(
-    Label = "Pine",
+    Label = "Pine Lightweight",
     Theme = "@style/MyTheme.NoActionBar",
     Icon = "@mipmap/ic_launcher",
     RoundIcon = "@mipmap/ic_launcher_round",

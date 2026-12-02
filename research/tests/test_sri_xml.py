@@ -16,8 +16,19 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "phase2"), str(ROOT / "scripts")]
 
 import eval_fields as ev  # noqa: E402
-import features as ft  # noqa: E402  (numpy only; torch is imported lazily inside collate)
+import importlib.util  # noqa: E402
 import sri_xml_to_labels as S  # noqa: E402
+
+
+def _load(name, path):
+    """Private module name: phase1/ and phase2/ both have a `features.py` (sys.modules clash)."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+ft = _load("phase2_features_sri_test", ROOT / "phase2" / "features.py")
 
 FIX = Path(__file__).parent / "fixtures" / "sri"
 FILES = sorted(FIX.glob("factura_demo_*.xml"))
